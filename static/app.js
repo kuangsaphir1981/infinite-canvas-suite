@@ -43,10 +43,12 @@ function syncRefMode() {
   } else {
     use.checked = true;
     box.classList.remove('off');
-    denoiseBox.hidden = mode !== 'style';
-    hint.textContent = mode === 'style'
-      ? '风格重绘会自动切换到 Qwen Image 图生图模型，原图配色 / 笔触 / 文字会被覆盖；数值越大改动越彻底。'
-      : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
+    denoiseBox.hidden = mode === 'compose';
+    hint.textContent = mode === 'lineart'
+      ? '线稿保形：本地即时抽黑白结构线稿，再在线稿上做水墨风格化；脸、表情、动作、衣服和人物身份最大程度保留，25 步更快更稳。'
+      : mode === 'style'
+        ? '风格重绘：直接重绘原图，速度快，但人物脸和特征可能改变。'
+        : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
   }
 }
 

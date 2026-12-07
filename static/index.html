@@ -58,8 +58,9 @@
       <div class="ref-mode" id="refModeBox">
         <label>垫图模式
           <select id="refMode">
-            <option value="style" selected>风格重绘（推荐 · 保留人物，彻底改画风）</option>
-            <option value="compose">构图参考（原行为 · 最像原图）</option>
+            <option value="lineart" selected>线稿保形（推荐 · 先转线稿，最像原人物）</option>
+            <option value="style">风格重绘（直接重绘，速度快但可能换脸）</option>
+            <option value="compose">构图参考（旧行为 · 最像原图，风格弱）</option>
             <option value="none">不传图（纯文字生成）</option>
           </select>
         </label>
@@ -67,7 +68,7 @@
           <input type="range" id="denoise" min="0.35" max="0.95" step="0.05" value="0.72">
           <span id="denoiseVal">0.72</span>
         </label>
-        <small id="refHint">风格重绘会自动切换到 Qwen Image 图生图模型，原图配色 / 笔触 / 文字会被覆盖；数值越大改动越彻底。</small>
+        <small id="refHint">线稿保形：本地即时把原图抽成黑白结构线稿，再在线稿上做水墨风格化；脸、表情、动作、衣服和人物身份最大程度保留，25 步出图更稳更快。</small>
       </div>
       <div class="analyze-box">
         <button id="btnAnalyze" class="primary wide" disabled>✦ AI 解读图片 · 分析人物与推荐画风</button>

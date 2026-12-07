@@ -11,6 +11,12 @@ echo   正在启动本地服务，请稍候...
 echo   首次启动需加载 Strata 大模型，可能需要 1-3 分钟。
 echo.
 
+python -c "import PIL" >nul 2>&1
+if errorlevel 1 (
+  echo   正在安装线稿提取依赖 Pillow...
+  python -m pip install pillow
+)
+
 python server.py
 
 if errorlevel 1 (

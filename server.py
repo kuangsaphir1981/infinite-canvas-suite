@@ -28,6 +28,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+try:
+    # 线稿保形：用 Pillow 在本地即时抽取结构线稿（exe 已内置，源码运行需 pip install pillow）
+    from PIL import Image, ImageFilter, ImageOps
+    HAS_PIL = True
+except Exception:
+    HAS_PIL = False
+
 ROOT = Path(__file__).resolve().parent
 if getattr(sys, "frozen", False):
     # PyInstaller 单文件模式：静态资源在临时解包目录，可写文件放 exe 同目录
@@ -110,6 +117,7 @@ STEP_DEFS = [
     ("prompt", "本地大模型写 Prompt", 90),
     ("vram", "显存切换 / 释放 Strata", 8),
     ("upload", "上传参考图到 NVAI", 12),
+    ("lineart", "参考图转结构线稿", 90),
     ("submit", "提交 NVAI 生成任务", 6),
     ("generate", "NVAI 出图", 180),
     ("download", "下载生成结果", 8),
@@ -595,7 +603,15 @@ def build_theme_messages(cfg: dict, analysis: dict, style: dict,
 def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
                      ref_mode: str = "compose") -> str:
     traits = style["traits"].replace("避免", "avoid").replace("不要", "do not")
-    if ref_mode == "style":
+    if ref_mode == "lineart":
+        ref_rule = (
+            "The uploaded image is an EXACT black line-art guide generated from the original character. "
+            "Follow its lines precisely for facial features, expression, hairstyle, pose, hand gesture, "
+            "clothing folds and proportions. Do NOT redraw the face or change the character. "
+            "Color and texture this line art entirely in the target style; the style must dominate "
+            "at least 80% of the final image while the structure stays identical."
+        )
+    elif ref_mode == "style":
         ref_rule = (
             "The uploaded image is ONLY a POSE and IDENTITY reference. Completely repaint it from "
             "scratch in the target style. Preserve the character's identity, gesture and outfit, "
@@ -638,14 +654,21 @@ def generate_prompt_llm(cfg: dict, style: dict, theme: str, extra: str,
     if not text:
         raise RuntimeError("LLM returned empty content (reasoning budget exhausted)")
     # Qwen 图生图能直接理解中文：把用户补充要求原文再钉一次，防止 LLM 压缩时丢掉。
-    if ref_mode == "style" and extra:
+    if ref_mode in ("style", "lineart") and extra:
         text = f"{text} [MANDATORY: {extra}]"
     return text, "llm"
 
 
 def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
                              reference: bool, ref_mode: str = "compose") -> tuple[str, str]:
-    if ref_mode == "style":
+    if ref_mode == "lineart":
+        ref = (
+            "The uploaded image is an EXACT black line-art guide. Follow its lines precisely for "
+            "face, expression, hair, pose, gesture, clothing and proportions. Do NOT redraw the "
+            "face or change the character. Color and texture this line art entirely in this style."
+        )
+        redraw = ""
+    elif ref_mode == "style":
         ref = (
             "The uploaded image is ONLY a pose and identity reference. Completely repaint it from "
             "scratch in this style; discard its original colors, shading, brushwork, texture, "
@@ -769,11 +792,11 @@ def cancel_remote_job(j: dict) -> None:
         pass
 
 
-def _save_result(remote: str, base: str | None = None) -> str:
+def _save_result(remote: str, base: str | None = None, prefix: str = "") -> str:
     """NVAI 返回绝对路径或 /files/... URL，统一复制到 output 目录。"""
     base = (base or NVAI_BASE).rstrip("/")
     name = Path(urlparse(remote).path).name or f"{uuid.uuid4().hex[:12]}.png"
-    dst = OUTPUT / f"{int(time.time())}_{uuid.uuid4().hex[:8]}_{name}"
+    dst = OUTPUT / f"{prefix}{int(time.time())}_{uuid.uuid4().hex[:8]}_{name}"
     try:
         if Path(remote).exists():
             shutil.copy(Path(remote), dst)
@@ -786,6 +809,90 @@ def _save_result(remote: str, base: str | None = None) -> str:
     except Exception as e:
         return f"COPY_FAILED: {remote} ({e})"
     return str(dst)
+
+
+LINEART_PROMPT = (
+    "Convert the first image into a clean black ink line art drawing on pure white paper. "
+    "Preserve the EXACT same character: facial expression, eyes, mouth, hairstyle, straw hat, "
+    "pose, hand gesture, clothing folds and body proportions. Only crisp black outlines and "
+    "very sparse hatching. No color, no gray shading, no background, no text, no watermark."
+)
+
+
+def deterministic_lineart(src_path: Path) -> str:
+    """无 GPU、零等待：用 Pillow 从原图抽黑白结构线稿，人脸/姿态/衣服轮廓完全保留。"""
+    im = Image.open(src_path).convert("L")
+    im = ImageOps.autocontrast(im, cutoff=1)
+    im = im.filter(ImageFilter.GaussianBlur(1.2))
+    edges = im.filter(ImageFilter.FIND_EDGES)
+    edges = ImageOps.autocontrast(edges, cutoff=2)
+    bw = edges.point(lambda p: 0 if p > 105 else 255)
+    bw = bw.filter(ImageFilter.MinFilter(3))
+    dst = OUTPUT / f"lineart_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
+    bw.convert("RGB").save(dst)
+    return str(dst)
+
+
+def prepare_lineart(src_path: Path, asset_id: str, base: str, w: int, h: int,
+                    j: dict) -> tuple[str, str]:
+    """优先本地确定性线稿；Pillow 不可用时回退到 AI 线稿（Qwen 图生图）。"""
+    if HAS_PIL:
+        try:
+            path = deterministic_lineart(src_path)
+            return path, "本地确定性线稿"
+        except Exception:
+            pass
+    path = generate_lineart_asset(asset_id, base, w, h, j)
+    return path, "AI 生成线稿"
+
+
+def generate_lineart_asset(asset_id: str, base: str, w: int, h: int,
+                           j: dict, timeout: int = 420) -> str:
+    """Pillow 不可用时的后备：用 Qwen 图生图把原图转成结构线稿。"""
+    gen = {
+        "prompt": LINEART_PROMPT,
+        "model_id": "qwen-image-2512-int8",
+        "width": w, "height": h,
+        "batch_size": 1,
+        "image_asset_id": asset_id,
+        "denoise": 0.42,
+        "negative_prompt": "color, shading, gray, background, text, watermark, logo",
+        "upsample_prompt": False,
+    }
+    d = http_json(base + "/api/generate/image", "POST", gen, timeout=120)
+    lid = d.get("job_id") or d.get("id")
+    if not lid:
+        raise RuntimeError("线稿任务提交失败")
+    j["lineart_job"] = lid
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if j.get("cancel"):
+            cancel_remote_job({"remote_job": lid})
+            raise RuntimeError("用户取消")
+        st = http_json(base + f"/api/jobs/{lid}", timeout=10)
+        state = st.get("status", "")
+        j["updated"] = time.time()
+        prog = st.get("progress")
+        mark_step("lineart", "running",
+                  f"线稿 {st.get('stage') or state}",
+                  float(prog) if isinstance(prog, (int, float)) else None)
+        if state in ("done", "succeeded", "completed"):
+            for aid in st.get("asset_ids") or []:
+                a = http_json(base + f"/api/assets/{aid}", timeout=10)
+                url = a.get("url") or a.get("thumb_url")
+                if url:
+                    path = _save_result(url, base, prefix="lineart_")
+                    if not path.startswith("COPY_FAILED"):
+                        return path
+            for f in st.get("files") or []:
+                path = _save_result(f, base, prefix="lineart_")
+                if not path.startswith("COPY_FAILED"):
+                    return path
+            raise RuntimeError("线稿完成但未拿到文件")
+        if state in ("error", "failed", "cancelled"):
+            raise RuntimeError(f"线稿失败: {st.get('error') or state}")
+        time.sleep(2)
+    raise RuntimeError("线稿生成超时")
 
 
 def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
@@ -803,6 +910,24 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
             asset_ids.append(upload_image(Path(p), base))
         mark_step("upload", "done", f"已上传 {len(asset_ids)} 张")
 
+        effective_mode = payload.get("ref_mode", "compose")
+        if effective_mode == "lineart" and asset_ids:
+            try:
+                mark_step("lineart", "running", "正在提取结构线稿…", 0.05)
+                lp, how = prepare_lineart(
+                    Path(payload["images"][0]), asset_ids[0], base,
+                    payload["width"], payload["height"], j)
+                line_asset = upload_image(Path(lp), base)
+                mark_step("lineart", "done", f"{how}完成，人物结构已锁定")
+                j["lineart_path"] = lp
+                asset_ids = [line_asset]
+                effective_mode = "style"
+            except Exception as e:
+                mark_step("lineart", "error", f"线稿失败，回退原图重绘：{e}")
+                effective_mode = "style"
+        else:
+            mark_step("lineart", "skipped", "未启用线稿保形")
+
         mark_step("submit", "running", "提交任务到 NVAI…")
         j["status"] = "submitting"
         gen = {
@@ -815,7 +940,9 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
             # 本地 LLM 已写好完整 prompt，无需二次扩写。
             "upsample_prompt": False,
         }
-        if payload.get("ref_mode") == "style" and asset_ids:
+        if payload.get("steps"):
+            gen["steps"] = int(payload["steps"])
+        if effective_mode == "style" and asset_ids:
             # Qwen Image 图生图：denoise 决定对原图的重绘强度，风格指令才能真正生效。
             gen["image_asset_id"] = asset_ids[0]
             gen["denoise"] = float(payload.get("denoise", 0.72))
@@ -1355,7 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
                 images = body.get("images", [])
                 # FLUX 3 不支持图生图（img2img=False），它的垫图是「复刻/编辑参考」，
                 # 风格指令很容易被原图压过去。风格重绘必须切到 Qwen Image 的图生图通道。
-                if ref_mode == "style" and images:
+                if ref_mode in ("style", "lineart") and images:
                     model = "qwen-image-2512-int8"
                 elif ref_mode == "none":
                     images = []
@@ -1389,6 +1516,8 @@ class Handler(BaseHTTPRequestHandler):
                     "negative": body.get("negative", cfg.get("negative", "")),
                     "ref_mode": ref_mode,
                     "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
+                    # 线稿保形：结构已锁定，25 步足够且更稳（50 步在共卡机器上曾卡在 48/50）
+                    "steps": 25 if ref_mode == "lineart" else None,
                 }
                 threading.Thread(target=run_nvai_job, args=(jid, cfg, payload),
                                  daemon=True).start()
