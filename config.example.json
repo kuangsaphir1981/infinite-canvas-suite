@@ -1,0 +1,16 @@
+{
+  "strata_base": "http://127.0.0.1:8095",
+  "strata_key": "",
+  "strata_model": "qwen3.8-flash-next-iq3_s",
+  "nvae_base": "http://127.0.0.1:8100",
+  "default_model": "flux3-klein-nvfp4",
+  "default_ratio": "2:3",
+  "default_batch": 1,
+  "prompt_mode": "llm",
+  "prompt_extra": "",
+  "negative": "text, letters, watermark, logo, 3d render, photo texture",
+  "watchdog_enabled": true,
+  "stage_timeout": 900,
+  "upsample_timeout": 240,
+  "prompt_timeout": 420
+}

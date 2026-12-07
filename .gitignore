@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+build_temp/
+水墨工作台_发布版/
+output/
+config.json
+history.json
+.DS_Store
+Thumbs.db

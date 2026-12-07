@@ -1,0 +1,28 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+echo.
+echo   ============================================
+echo      水墨工作台 - 打包单文件 exe
+echo   ============================================
+echo.
+
+python -m pip install pyinstaller
+if errorlevel 1 goto :fail
+
+python -m PyInstaller --onefile --clean --noconfirm --console --name 水墨工作台 --add-data "static;static" --add-data "data;data" server.py
+if errorlevel 1 goto :fail
+
+echo.
+echo   [完成] 输出文件：dist\水墨工作台.exe
+echo   可直接双击运行，无需安装 Python。
+echo.
+pause
+exit /b 0
+
+:fail
+echo.
+echo   [错误] 打包失败，请检查 Python 3.10+ 是否已安装。
+echo.
+pause
+exit /b 1
