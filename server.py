@@ -97,6 +97,11 @@ RATIOS = {
     "1:1": (1440, 1440), "3:4": (1152, 1536), "4:3": (1536, 1152),
     "2:3": (1152, 1728), "3:2": (1728, 1152), "16:9": (1728, 972), "9:16": (972, 1728),
 }
+# Qwen Image 原生分辨率，风格重绘走图生图时使用，避免非原生尺寸导致细节损失。
+QWEN_RATIOS = {
+    "1:1": (1328, 1328), "3:4": (1104, 1472), "4:3": (1472, 1104),
+    "2:3": (1056, 1584), "3:2": (1584, 1056), "16:9": (1664, 928), "9:16": (928, 1664),
+}
 
 # ---------------------------------------------------------------- 工作流状态机
 
@@ -587,56 +592,82 @@ def build_theme_messages(cfg: dict, analysis: dict, style: dict,
     ]
 
 
-def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict) -> str:
+def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
+                     ref_mode: str = "compose") -> str:
     traits = style["traits"].replace("避免", "avoid").replace("不要", "do not")
+    if ref_mode == "style":
+        ref_rule = (
+            "The uploaded image is ONLY a POSE and IDENTITY reference. Completely repaint it from "
+            "scratch in the target style. Preserve the character's identity, gesture and outfit, "
+            "but DISCARD the original rendering: its colors, shading, brushwork, texture, background "
+            "and any text or logo. The target style must dominate at least 80% of the final image. "
+            "Do NOT say 'based on the attached image' and do NOT ask to keep the original composition."
+        )
+    elif ref_mode == "compose":
+        ref_rule = (
+            "The uploaded image is the first image. Keep the subject and composition recognizable "
+            "while restyling it; refer to it as 'the first image' only if necessary."
+        )
+    else:
+        ref_rule = "No reference image is provided. Invent the composition from the theme."
     return (
         "You are a professional image-generation prompt writer. Write ONE single English prompt "
         "for a local diffusion image model. Output ONLY the prompt text, no explanation, no quotes, "
         "no headings, no bullet points, no Chinese characters.\n\n"
-        f"Art style to apply: {style['generation_name']} (reference artist/style: {style['reference']}).\n"
+        f"Art style to apply (HIGHEST PRIORITY): {style['generation_name']} "
+        f"(reference artist/style: {style['reference']}).\n"
         f"Style traits (translate to vivid English): {traits}\n"
         f"Subject / theme described by the user: {theme}\n"
         f"Canvas ratio: {ratio}\n"
-        f"Extra requirements: {extra or 'none'}\n\n"
-        "Rules: keep the subject and composition from the user's theme; describing the art style "
-        "with concrete brushwork, medium, texture and color language. Mention 'the attached image' "
-        "when a reference exists. No text, no watermark, no logo in the artwork unless explicitly "
-        "requested. Keep it under 120 words."
+        f"Extra requirements (MANDATORY, translate faithfully into English and put them near the START "
+        f"of the prompt, never omit or soften them): {extra or 'none'}\n\n"
+        f"Reference rule: {ref_rule}\n\n"
+        "Rules: describe concrete brushwork, medium, texture and color language. "
+        "No text, no watermark, no logo in the artwork unless explicitly requested. "
+        "Keep it under 180 words."
     )
 
 
 def generate_prompt_llm(cfg: dict, style: dict, theme: str, extra: str,
-                        ratio: str, reference: bool) -> tuple[str, str]:
+                        ratio: str, reference: bool, ref_mode: str = "compose") -> tuple[str, str]:
     messages = [
         {"role": "system", "content": "You are a terse image prompt writer. Output only the final prompt."},
-        {"role": "user", "content": build_llm_prompt(style, theme, extra, ratio, cfg)},
+        {"role": "user", "content": build_llm_prompt(style, theme, extra, ratio, cfg, ref_mode)},
     ]
-    text, _ = strata_chat(cfg, messages, max_tokens=900, temperature=0.7)
+    text, _ = strata_chat(cfg, messages, max_tokens=1200, temperature=0.7)
     if not text:
         raise RuntimeError("LLM returned empty content (reasoning budget exhausted)")
+    # Qwen 图生图能直接理解中文：把用户补充要求原文再钉一次，防止 LLM 压缩时丢掉。
+    if ref_mode == "style" and extra:
+        text = f"{text} [MANDATORY: {extra}]"
     return text, "llm"
 
 
 def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
-                             reference: bool) -> tuple[str, str]:
-    ref = (
-        "Use the attached image only as a style reference: extract linework, brushwork, medium, "
-        "material texture and color language; do not copy its subjects, composition or text."
-        if reference else ""
-    )
-    redraw = (
-        "Extract only the subject's features and pose from the uploaded photo, then strictly "
-        "redraw from scratch in this style; do not add filters to the photo."
-        if reference else ""
-    )
+                             reference: bool, ref_mode: str = "compose") -> tuple[str, str]:
+    if ref_mode == "style":
+        ref = (
+            "The uploaded image is ONLY a pose and identity reference. Completely repaint it from "
+            "scratch in this style; discard its original colors, shading, brushwork, texture, "
+            "background and text. The target style must dominate the final image."
+        )
+        redraw = "Extract only the subject, gesture and outfit; redraw everything else from scratch."
+    elif ref_mode == "compose":
+        ref = (
+            "Use the attached image as the first image: keep subject and composition recognizable "
+            "while restyling it."
+        )
+        redraw = ""
+    else:
+        ref, redraw = "", ""
     parts = [
-        f"Style: {style['generation_name']}.",
+        f"Style (HIGHEST PRIORITY): {style['generation_name']}.",
         f"Reference artist and style: {style['reference']}.",
         f"Core style traits: {style['traits']}",
         f"Theme: {theme}",
         redraw, ref,
         f"Canvas ratio {ratio}.",
-        extra,
+        f"MANDATORY extra requirements: {extra}" if extra else "",
         "No text, watermark or logo in the artwork.",
     ]
     return " ".join(p for p in parts if p), "template"
@@ -652,6 +683,7 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
         extra = body.get("extra", "")
         ratio = body.get("ratio", "2:3")
         reference = bool(body.get("reference", True))
+        ref_mode = body.get("ref_mode", "compose" if reference else "none")
         reset_workflow(use_llm=(mode == "llm"))
 
         if mode == "llm":
@@ -660,10 +692,10 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
             if not ok:
                 raise RuntimeError(f"Strata 启动失败: {msg}")
             mark_step("prompt", "running", f"模型就绪，正在撰写 prompt… ({msg})")
-            prompt, source = generate_prompt_llm(cfg, style, theme, extra, ratio, reference)
+            prompt, source = generate_prompt_llm(cfg, style, theme, extra, ratio, reference, ref_mode)
         else:
             mark_step("prompt", "running", "离线模板编译中…")
-            prompt, source = generate_prompt_template(style, theme, extra, ratio, reference)
+            prompt, source = generate_prompt_template(style, theme, extra, ratio, reference, ref_mode)
 
         if p.get("status") == "timeout":
             return  # 看门狗已判超时，丢弃迟到结果
@@ -675,7 +707,8 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
         try:
             prompt, source = generate_prompt_template(
                 style, body.get("theme", ""), body.get("extra", ""),
-                body.get("ratio", "2:3"), bool(body.get("reference", True)))
+                body.get("ratio", "2:3"), bool(body.get("reference", True)),
+                body.get("ref_mode", "compose"))
             mark_step("prompt", "done", f"大模型失败，已用模板兜底（{type(e).__name__}）")
             p.update(status="done", prompt=prompt,
                      source=f"template (LLM failed: {type(e).__name__})",
@@ -778,11 +811,17 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
             "width": payload["width"],
             "height": payload["height"],
             "batch_size": payload["batch"],
-            "reference_asset_ids": asset_ids + payload.get("extra_refs", []),
             # FLUX 3 的 prompt upsampler 在共卡机器上会长时间卡住；
             # 本地 LLM 已写好完整 prompt，无需二次扩写。
             "upsample_prompt": False,
         }
+        if payload.get("ref_mode") == "style" and asset_ids:
+            # Qwen Image 图生图：denoise 决定对原图的重绘强度，风格指令才能真正生效。
+            gen["image_asset_id"] = asset_ids[0]
+            gen["denoise"] = float(payload.get("denoise", 0.72))
+        elif asset_ids:
+            # 原行为：FLUX 3 参考图更适合「照着原图编辑 / 保持角色一致」。
+            gen["reference_asset_ids"] = asset_ids + payload.get("extra_refs", [])
         if payload.get("negative"):
             gen["negative_prompt"] = payload["negative"]
         d = http_json(base + "/api/generate/image", "POST", gen, timeout=120)
@@ -1311,9 +1350,20 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(raw.decode("utf-8"))
                 cfg = load_config()
-                model = body.get("model", cfg["default_model"])
                 ratio = body.get("ratio", cfg["default_ratio"])
-                w, h = RATIOS.get(ratio, RATIOS["2:3"])
+                ref_mode = body.get("ref_mode", "compose")
+                images = body.get("images", [])
+                # FLUX 3 不支持图生图（img2img=False），它的垫图是「复刻/编辑参考」，
+                # 风格指令很容易被原图压过去。风格重绘必须切到 Qwen Image 的图生图通道。
+                if ref_mode == "style" and images:
+                    model = "qwen-image-2512-int8"
+                elif ref_mode == "none":
+                    images = []
+                    model = body.get("model", cfg["default_model"])
+                else:
+                    model = body.get("model", cfg["default_model"])
+                sizes = QWEN_RATIOS if model.startswith("qwen-image-2512") else RATIOS
+                w, h = sizes.get(ratio, sizes["2:3"])
                 jid = uuid.uuid4().hex[:12]
                 JOBS[jid] = {"status": "queued", "stage": "queued", "progress": 0,
                              "updated": time.time()}
@@ -1332,11 +1382,13 @@ class Handler(BaseHTTPRequestHandler):
 
                 payload = {
                     "prompt": body["prompt"],
-                    "images": body.get("images", []),
-                    "extra_refs": body.get("extra_refs", []),
+                    "images": images,
+                    "extra_refs": body.get("extra_refs", []) if ref_mode != "none" else [],
                     "model": model, "width": w, "height": h,
                     "batch": int(body.get("batch", cfg["default_batch"])),
                     "negative": body.get("negative", cfg.get("negative", "")),
+                    "ref_mode": ref_mode,
+                    "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
                 }
                 threading.Thread(target=run_nvai_job, args=(jid, cfg, payload),
                                  daemon=True).start()

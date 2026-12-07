@@ -54,7 +54,21 @@
         <div class="dz-inner"><span class="dz-icon">＋</span><p>点击或拖拽图片到这里</p><small>作为画风/构图参考垫图</small></div>
         <img id="previewImg" alt="预览" hidden>
       </div>
-      <label class="check"><input type="checkbox" id="useReference" checked> 使用图片作为风格参考垫图</label>
+      <label class="check"><input type="checkbox" id="useReference" checked> 使用上传的图片</label>
+      <div class="ref-mode" id="refModeBox">
+        <label>垫图模式
+          <select id="refMode">
+            <option value="style" selected>风格重绘（推荐 · 保留人物，彻底改画风）</option>
+            <option value="compose">构图参考（原行为 · 最像原图）</option>
+            <option value="none">不传图（纯文字生成）</option>
+          </select>
+        </label>
+        <label class="denoise-row" id="denoiseBox">重绘强度
+          <input type="range" id="denoise" min="0.35" max="0.95" step="0.05" value="0.72">
+          <span id="denoiseVal">0.72</span>
+        </label>
+        <small id="refHint">风格重绘会自动切换到 Qwen Image 图生图模型，原图配色 / 笔触 / 文字会被覆盖；数值越大改动越彻底。</small>
+      </div>
       <div class="analyze-box">
         <button id="btnAnalyze" class="primary wide" disabled>✦ AI 解读图片 · 分析人物与推荐画风</button>
         <div id="analyzeResult" class="analyze-result" hidden></div>

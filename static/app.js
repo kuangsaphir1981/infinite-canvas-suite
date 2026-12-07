@@ -29,6 +29,27 @@ function highlight(text, kw) {
 
 const $ = (id) => document.getElementById(id);
 
+function syncRefMode() {
+  const mode = $('refMode').value;
+  const use = $('useReference');
+  const box = $('refModeBox');
+  const denoiseBox = $('denoiseBox');
+  const hint = $('refHint');
+  if (mode === 'none') {
+    use.checked = false;
+    box.classList.add('off');
+    denoiseBox.hidden = true;
+    hint.textContent = '不传参考图，完全按主题与画风从零生成。';
+  } else {
+    use.checked = true;
+    box.classList.remove('off');
+    denoiseBox.hidden = mode !== 'style';
+    hint.textContent = mode === 'style'
+      ? '风格重绘会自动切换到 Qwen Image 图生图模型，原图配色 / 笔触 / 文字会被覆盖；数值越大改动越彻底。'
+      : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
+  }
+}
+
 async function api(path, options) {
   const r = await fetch(path, options);
   return r.json();
@@ -152,6 +173,15 @@ function bindEvents() {
   });
   $('btnAnalyze').addEventListener('click', analyzeImage);
   $('btnMakeTheme').addEventListener('click', makeTheme);
+  $('refMode').addEventListener('change', syncRefMode);
+  $('useReference').addEventListener('change', e => {
+    if (!e.target.checked) $('refMode').value = 'none';
+    syncRefMode();
+  });
+  $('denoise').addEventListener('input', () => {
+    $('denoiseVal').textContent = Number($('denoise').value).toFixed(2);
+  });
+  syncRefMode();
   bindResultEvents();
 
   const dz = $('dropzone');
@@ -397,6 +427,8 @@ async function makePrompt() {
         extra: $('extraInput').value.trim(),
         ratio: $('ratioSelect').value,
         reference: $('useReference').checked && !!state.uploadedPath,
+        ref_mode: $('refMode').value,
+        denoise: parseFloat($('denoise').value),
         mode: $('templateMode').checked ? 'template' : 'llm',
       })
     });
@@ -453,6 +485,8 @@ async function generate() {
         ratio: $('ratioSelect').value,
         batch: parseInt($('batchSelect').value),
         use_llm: !$('templateMode').checked,
+        ref_mode: $('refMode').value,
+        denoise: parseFloat($('denoise').value),
       })
     });
     if (d.error) throw new Error(d.error);

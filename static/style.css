@@ -74,6 +74,14 @@ button { cursor: pointer; }
 .dz-inner small { font-size: 11px; }
 #previewImg { max-width: 100%; max-height: 200px; display: block; }
 .check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.ref-mode { margin-top: 8px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; background: #faf9f5; }
+.ref-mode label { display: block; font-size: 11px; color: var(--muted); }
+.ref-mode select { width: 100%; margin-top: 4px; font-size: 12px; padding: 5px 6px; }
+.ref-mode .denoise-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.ref-mode .denoise-row input[type=range] { flex: 1; accent-color: #8c3b3b; }
+.ref-mode .denoise-row span { min-width: 28px; text-align: right; font-weight: 600; color: var(--text); }
+.ref-mode small { display: block; margin-top: 6px; font-size: 10px; line-height: 1.5; color: var(--muted); }
+.ref-mode.off { opacity: .5; }
 .analyze-box { margin-top: 10px; }
 .primary.wide { padding: 9px; font-size: 12px; background: linear-gradient(135deg, #8c3b3b, #5a2d2d); }
 .primary.wide:hover { background: #6d2d2d; }
