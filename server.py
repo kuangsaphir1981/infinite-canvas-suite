@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import json
 import mimetypes
 import os
@@ -48,6 +49,7 @@ OUTPUT = ROOT / "output"
 OUTPUT.mkdir(exist_ok=True)
 CONFIG_PATH = ROOT / "config.json"
 HISTORY_PATH = ROOT / "history.json"
+REQUEST_LOG_PATH = ROOT / "request-log.jsonl"
 
 PORT = int(os.environ.get("INK_WORKBENCH_PORT", "8765"))
 NVAI_BASE = os.environ.get("NVAI_BASE", "http://127.0.0.1:8100").rstrip("/")
@@ -207,6 +209,42 @@ def pick_size(model: dict, ratio: str, body: dict) -> tuple[int, int]:
         return int(best["w"]), int(best["h"])
     table = QWEN_RATIOS if model.get("family") == "qwenimage" else RATIOS
     return table.get(ratio, table["2:3"])
+
+
+def file_fingerprint(path: str) -> str:
+    """参考图指纹：用于确认 UI 实际传了哪张图，避免"以为垫了图其实没垫"。"""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+    except Exception:
+        return "unreadable"
+
+
+def build_request_snapshot(body: dict, images: list, chosen: dict,
+                           ratio: str, w: int, h: int, steps, cfg: dict) -> dict:
+    """记录本次出图的完整实际参数；任务状态与磁盘日志双写，便于事后排查。"""
+    batch = int(body.get("batch", cfg["default_batch"]))
+    snap = {
+        "created": time.time(),
+        "ref_mode": body.get("ref_mode", "compose"),
+        "images": images,
+        "image_sha12": [file_fingerprint(p) for p in images],
+        "model": chosen.get("id", ""),
+        "requested_model": body.get("model", ""),
+        "ratio": ratio,
+        "width": w, "height": h,
+        "batch": batch,
+        "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
+        "steps": steps,
+        "use_llm": bool(body.get("use_llm", True)),
+        "prompt": body["prompt"],
+        "prompt_chars": len(body.get("prompt", "")),
+    }
+    try:
+        with REQUEST_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(snap, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return snap
 
 
 # ---------------------------------------------------------------- 工作流状态机
@@ -1024,11 +1062,27 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
                 line_asset = upload_image(Path(lp), base)
                 mark_step("lineart", "done", f"{how}完成，人物结构已锁定")
                 j["lineart_path"] = lp
+                snap = j.get("request_snapshot")
+                if isinstance(snap, dict):
+                    snap["lineart"] = {
+                        "path": lp, "method": how, "asset_id": line_asset,
+                        "source_image": payload["images"][0],
+                    }
                 asset_ids = [line_asset]
                 effective_mode = "style"
             except Exception as e:
-                mark_step("lineart", "error", f"线稿失败，回退原图重绘：{e}")
-                effective_mode = "style"
+                # 线稿保形失败必须显式报错：静默回退到「风格重绘」正是换脸的隐形入口。
+                msg = (f"线稿保形失败：{e}。请检查参考图是否清晰、是否含大面积文字或截图边框；"
+                       "确认要放弃人物一致性时，可手动把垫图模式改为「风格重绘」。")
+                mark_step("lineart", "error", msg)
+                j["status"] = "error"
+                j["error"] = msg
+                j["updated"] = time.time()
+                snap = j.get("request_snapshot")
+                if isinstance(snap, dict):
+                    snap["lineart_error"] = str(e)
+                finish_workflow(msg)
+                return
         else:
             mark_step("lineart", "skipped", "未启用线稿保形")
 
@@ -1055,6 +1109,16 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
             gen["reference_asset_ids"] = asset_ids + payload.get("extra_refs", [])
         if payload.get("negative"):
             gen["negative_prompt"] = payload["negative"]
+        snap = j.get("request_snapshot")
+        if isinstance(snap, dict):
+            snap["effective_generation"] = {
+                "prompt": gen.get("prompt", ""),
+                "model_id": gen.get("model_id"),
+                "width": gen.get("width"), "height": gen.get("height"),
+                "image_asset_id": gen.get("image_asset_id"),
+                "reference_asset_ids": gen.get("reference_asset_ids"),
+                "denoise": gen.get("denoise"), "steps": gen.get("steps"),
+            }
         d = http_json(base + "/api/generate/image", "POST", gen, timeout=120)
         j["remote_job"] = d.get("job_id") or d.get("id")
         mark_step("submit", "done", f"NVAI 任务 {j['remote_job']}")
@@ -1608,8 +1672,10 @@ class Handler(BaseHTTPRequestHandler):
                     # 线稿已锁结构，25 步足够且更稳（50 步在共卡机器上曾卡住）
                     steps = min(25, int(chosen["steps"])) if chosen.get("steps") else 25
                 jid = uuid.uuid4().hex[:12]
+                snapshot = build_request_snapshot(
+                    body, images, chosen, ratio, w, h, steps, cfg)
                 JOBS[jid] = {"status": "queued", "stage": "queued", "progress": 0,
-                             "updated": time.time()}
+                             "updated": time.time(), "request_snapshot": snapshot}
                 with STATE_LOCK:
                     if not WORKFLOW.get("active"):
                         ensure_workflow(bool(body.get("use_llm", True)))

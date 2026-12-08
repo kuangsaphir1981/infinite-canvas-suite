@@ -8,5 +8,6 @@ build_temp/
 output/
 config.json
 history.json
+request-log.jsonl
 .DS_Store
 Thumbs.db

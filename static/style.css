@@ -82,6 +82,16 @@ button { cursor: pointer; }
 .ref-mode .denoise-row span { min-width: 28px; text-align: right; font-weight: 600; color: var(--text); }
 .ref-mode small { display: block; margin-top: 6px; font-size: 10px; line-height: 1.5; color: var(--muted); }
 .ref-mode.off { opacity: .5; }
+.muted-inline { font-size: 10px; opacity: .75; }
+.run-status { margin-top: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid #cfe0cf; background: #f2f8f2; color: #315c3a; font-size: 10px; line-height: 1.5; word-break: break-all; }
+.run-status.warn { border-color: #e8c9a0; background: #fdf5e8; color: #7a5321; }
+.lineart-box { margin-top: 10px; border: 1px dashed var(--border); border-radius: 8px; padding: 8px; text-align: center; background: #fff; }
+.lineart-box .lb-cap { font-size: 10px; color: var(--muted); margin-bottom: 6px; }
+.lineart-box img { max-width: 100%; max-height: 180px; object-fit: contain; display: block; margin: 0 auto; }
+.lineart-box span { display: block; margin-top: 5px; font-size: 10px; color: #315c3a; }
+.snapshot-box { margin-top: 8px; font-size: 10px; color: var(--muted); }
+.snapshot-box summary { cursor: pointer; }
+.snapshot-box pre { max-height: 220px; overflow: auto; background: #faf9f5; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 9px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; }
 .analyze-box { margin-top: 10px; }
 .primary.wide { padding: 9px; font-size: 12px; background: linear-gradient(135deg, #8c3b3b, #5a2d2d); }
 .primary.wide:hover { background: #6d2d2d; }

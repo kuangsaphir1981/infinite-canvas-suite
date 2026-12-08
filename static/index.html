@@ -54,7 +54,7 @@
         <div class="dz-inner"><span class="dz-icon">＋</span><p>点击或拖拽图片到这里</p><small>作为画风/构图参考垫图</small></div>
         <img id="previewImg" alt="预览" hidden>
       </div>
-      <label class="check"><input type="checkbox" id="useReference" checked> 使用上传的图片</label>
+      <label class="check"><input type="checkbox" id="useReference" checked disabled> 使用上传的图片 <span class="muted-inline">（由垫图模式自动决定）</span></label>
       <div class="ref-mode" id="refModeBox">
         <label>垫图模式
           <select id="refMode">
@@ -69,6 +69,7 @@
           <span id="denoiseVal">0.72</span>
         </label>
         <small id="refHint">线稿保形：本地即时把原图抽成黑白结构线稿，再在线稿上做水墨风格化；脸、表情、动作、衣服和人物身份最大程度保留，25 步出图更稳更快。</small>
+        <div class="run-status" id="runStatus">当前设置：读取中…</div>
       </div>
       <div class="analyze-box">
         <button id="btnAnalyze" class="primary wide" disabled>✦ AI 解读图片 · 分析人物与推荐画风</button>
@@ -122,6 +123,15 @@
         <div class="bar big"><span id="progressBar"></span></div>
         <p id="progressText">选择画风并开始后可查看每一步进度</p>
         <ol class="wf-steps" id="wfSteps"></ol>
+        <div class="lineart-box" id="lineartBox" hidden>
+          <div class="lb-cap">结构线稿 · 本次实际用于锁定人物</div>
+          <img id="lineartImg" alt="本次生成使用的结构线稿">
+          <span id="lineartMeta"></span>
+        </div>
+        <details class="snapshot-box" id="snapshotBox" hidden>
+          <summary>本次实际参数（排查换脸问题用）</summary>
+          <pre id="snapshotText"></pre>
+        </details>
       </div>
 
       <!-- 出图完成后：在这里直接预览，用户决定下载或重新生成 -->

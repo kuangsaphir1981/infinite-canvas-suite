@@ -52,6 +52,21 @@ function syncRefMode() {
         : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
   }
   updateModelSelection();
+  updateRunStatus();
+}
+
+function updateRunStatus() {
+  const box = $('runStatus');
+  if (!box) return;
+  const mode = $('refMode').value;
+  const names = {
+    lineart: '线稿保形（结构锁定）', style: '风格重绘（可能换脸）',
+    compose: '构图参考（最像原图）', none: '不传图 · 纯文生图',
+  };
+  const m = state.models.find(x => x.id === $('modelSelect').value);
+  const img = state.uploadedPath ? state.uploadedPath.split(/[\\/]/).pop() : '未上传';
+  box.textContent = `模式：${names[mode] || mode} · 模型：${m ? m.name : '自动'} · 参考图：${img} · 强度：${Number($('denoise').value).toFixed(2)}`;
+  box.classList.toggle('warn', mode === 'none' || mode === 'style' || !state.uploadedPath);
 }
 
 function bestModelForMode(mode) {
@@ -105,6 +120,7 @@ async function loadModels(force = false) {
     if (prev && state.models.some(m => m.id === prev)) sel.value = prev;
     else if (d.default_model && state.models.some(m => m.id === d.default_model)) sel.value = d.default_model;
     updateModelSelection();
+    updateRunStatus();
     if (!force) hint.textContent = `已从 NVAI 读取 ${d.count} 个可用文生图模型，画幅将按所选模型的原生分辨率自动匹配。`;
   } catch (e) {
     hint.textContent = `读取模型失败：${e.message}。请确认 NVAI 已启动，或点「刷新模型」重试。`;
@@ -236,12 +252,10 @@ function bindEvents() {
   $('btnMakeTheme').addEventListener('click', makeTheme);
   $('refMode').addEventListener('change', syncRefMode);
   $('btnRefreshModels').addEventListener('click', () => loadModels(true));
-  $('useReference').addEventListener('change', e => {
-    if (!e.target.checked) $('refMode').value = 'none';
-    syncRefMode();
-  });
+  // useReference 仅为状态指示灯，不再是第二数据源；唯一开关是 refMode。
   $('denoise').addEventListener('input', () => {
     $('denoiseVal').textContent = Number($('denoise').value).toFixed(2);
+    updateRunStatus();
   });
   syncRefMode();
   bindResultEvents();
@@ -290,6 +304,12 @@ async function uploadFile(file) {
   if (d.error) { alert('上传失败: ' + d.error); return; }
   state.uploadedPath = d.path;
   state.analysis = null;
+  // 上传新图时自动恢复结构锁定，避免停留在「不传图」而静默变成文生图
+  if ($('refMode').value === 'none') {
+    $('refMode').value = 'lineart';
+    syncRefMode();
+  }
+  updateRunStatus();
   const img = $('previewImg');
   img.src = URL.createObjectURL(file);
   img.hidden = false;
@@ -488,7 +508,7 @@ async function makePrompt() {
         theme: $('themeInput').value.trim() || '根据上传的参考图创作一幅画',
         extra: $('extraInput').value.trim(),
         ratio: $('ratioSelect').value,
-        reference: $('useReference').checked && !!state.uploadedPath,
+        reference: $('refMode').value !== 'none' && !!state.uploadedPath,
         ref_mode: $('refMode').value,
         denoise: parseFloat($('denoise').value),
         mode: $('templateMode').checked ? 'template' : 'llm',
@@ -536,6 +556,9 @@ function pollPromptJob(id) {
 async function generate() {
   const btn = $('btnGenerate');
   btn.disabled = true;
+  const refMode = $('refMode').value;
+  $('lineartBox').hidden = true;
+  $('snapshotBox').hidden = true;
   startWorkflowPolling();
   try {
     const d = await api('/api/generate', {
@@ -543,11 +566,11 @@ async function generate() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: $('promptText').value.trim(),
-        images: state.uploadedPath && $('useReference').checked ? [state.uploadedPath] : [],
+        images: state.uploadedPath && refMode !== 'none' ? [state.uploadedPath] : [],
         ratio: $('ratioSelect').value,
         batch: parseInt($('batchSelect').value),
         use_llm: !$('templateMode').checked,
-        ref_mode: $('refMode').value,
+        ref_mode: refMode,
         denoise: parseFloat($('denoise').value),
         model: $('modelSelect').value || undefined,
       })
@@ -561,10 +584,37 @@ async function generate() {
   }
 }
 
+function renderJobDiagnostics(j) {
+  const snap = j.request_snapshot;
+  if (snap && $('snapshotText')) {
+    $('snapshotBox').hidden = false;
+    $('snapshotText').textContent = JSON.stringify({
+      ref_mode: snap.ref_mode,
+      images: snap.images,
+      image_sha12: snap.image_sha12,
+      model: snap.model,
+      requested_model: snap.requested_model,
+      width: snap.width, height: snap.height,
+      steps: snap.steps, denoise: snap.denoise,
+      lineart: snap.lineart,
+      lineart_error: snap.lineart_error,
+      effective_generation: snap.effective_generation,
+      prompt: snap.prompt,
+    }, null, 2);
+  }
+  if (j.lineart_path && $('lineartImg')) {
+    $('lineartBox').hidden = false;
+    $('lineartImg').src = '/output/' + encodeURIComponent(j.lineart_path.split(/[\\/]/).pop());
+    $('lineartMeta').textContent = (snap && snap.lineart && snap.lineart.method
+      ? snap.lineart.method : '结构线稿') + ' · 结构已锁定';
+  }
+}
+
 function pollJob(id) {
   const timer = setInterval(async () => {
     try {
       const j = await api('/api/job?id=' + id);
+      renderJobDiagnostics(j);
       await pollWorkflowOnce();
       if (j.status === 'done') {
         clearInterval(timer);
