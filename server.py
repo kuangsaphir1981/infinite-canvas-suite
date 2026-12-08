@@ -49,6 +49,7 @@ OUTPUT = ROOT / "output"
 OUTPUT.mkdir(exist_ok=True)
 CONFIG_PATH = ROOT / "config.json"
 HISTORY_PATH = ROOT / "history.json"
+CANVAS_PATH = ROOT / "canvas.json"
 REQUEST_LOG_PATH = ROOT / "request-log.jsonl"
 
 PORT = int(os.environ.get("INK_WORKBENCH_PORT", "8765"))
@@ -1206,7 +1207,17 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
         asset_ids = []
         for p in payload["images"]:
             asset_ids.append(upload_image(Path(p), base))
-        mark_step("upload", "done", f"已上传 {len(asset_ids)} 张")
+        # 额外参考（如画布风格锚点）：必须先上传换成 NVAI asset_id，
+        # 之前直接把文件路径塞给 reference_asset_ids 是无效的。
+        extra_ids = []
+        if payload.get("ref_mode") == "compose":
+            for p in payload.get("extra_refs", []):
+                try:
+                    extra_ids.append(upload_image(Path(p), base))
+                except Exception:
+                    pass   # 单张额外参考失败不阻断整单任务
+        mark_step("upload", "done",
+                  f"已上传 {len(asset_ids)} 张" + (f"（另 {len(extra_ids)} 张风格参考）" if extra_ids else ""))
 
         effective_mode = payload.get("ref_mode", "compose")
         if effective_mode == "lineart" and asset_ids:
@@ -1262,7 +1273,8 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
             gen["denoise"] = safe_denoise(effective_mode, payload.get("denoise", 0.72))
         elif asset_ids:
             # 原行为：FLUX 3 参考图更适合「照着原图编辑 / 保持角色一致」。
-            gen["reference_asset_ids"] = asset_ids + payload.get("extra_refs", [])
+            # extra_refs 已在开头上传为 asset_id（含画布风格锚点）。
+            gen["reference_asset_ids"] = asset_ids + extra_ids
         if payload.get("negative"):
             gen["negative_prompt"] = payload["negative"]
         snap = j.get("request_snapshot")
@@ -1617,16 +1629,15 @@ def run_service_action(aid: str, service: str, action: str) -> None:
             stop_strata_to_free_vram()
             for pid in port_pids(8095):
                 kill_pid(pid)
-            a["message"] = "正在重启 NVAI…"
+            # 停 NVAI 释放其显存，但不再自动重启——用户会手动重启（或下次出图自动拉起）
+            a["message"] = "正在停止 NVAI（释放显存，稍后可手动重启）…"
             for pid in port_pids(8100):
                 kill_pid(pid)
-            time.sleep(2)
-            start_nvai_if_needed()
             with STATE_LOCK:
                 WORKFLOW.clear()
                 WORKFLOW.update(new_workflow(True))
                 WORKFLOW["active"] = False
-            a["message"] = "资源已清空，NVAI 已重启，可以重新开始"
+            a["message"] = "资源已清空：任务已取消，Strata / NVAI 显存已释放（NVAI 未重启，可手动启动或下次出图自动拉起）"
         else:
             raise RuntimeError(f"unknown service: {service}")
         a["status"] = "done"
@@ -1673,7 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         if path == "/":
             self._file(STATIC / "index.html", "text/html")
-        elif path in ("/app.js", "/style.css"):
+        elif path in ("/app.js", "/style.css", "/canvas.js"):
             self._file(STATIC / path.lstrip("/"))
         elif path == "/data/thumbs.js":
             self._file(DATA / "index-thumbnails.js", "application/javascript")
@@ -1750,6 +1761,35 @@ class Handler(BaseHTTPRequestHandler):
             self._json(ANALYZE_JOBS.get(q.get("id", [None])[0], {"status": "unknown"}))
         elif path == "/api/workflow":
             self._json(workflow_snapshot())
+        elif path == "/api/canvas":
+            # 无限画布场景（nodes + viewport）：服务端 canvas.json 为主，前端 localStorage 兜底
+            try:
+                if CANVAS_PATH.exists():
+                    self._json(json.loads(CANVAS_PATH.read_text(encoding="utf-8")))
+                else:
+                    self._json({"v": 1, "viewport": None, "nodes": []})
+            except Exception as e:
+                self._json({"error": str(e), "nodes": []}, 500)
+        elif path == "/api/assets":
+            # 素材库：output 下全部图片（上传垫图 + 生成结果），按时间倒序
+            try:
+                items = []
+                if OUTPUT.exists():
+                    for p in OUTPUT.iterdir():
+                        if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                            continue
+                        st = p.stat()
+                        items.append({
+                            "name": p.name, "path": str(p),
+                            "kind": "upload" if p.name.startswith("upload_") else "result",
+                            "size": st.st_size, "mtime": int(st.st_mtime),
+                        })
+                items.sort(key=lambda x: x["mtime"], reverse=True)
+                for it in items:
+                    it["when"] = time.strftime("%m-%d %H:%M", time.localtime(it["mtime"]))
+                self._json({"assets": items[:400]})
+            except Exception as e:
+                self._json({"error": str(e), "assets": []}, 500)
         elif path == "/api/resources":
             self._json(collect_resources(force=bool(q.get("force"))))
         elif path == "/api/service":
@@ -1770,6 +1810,27 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = json.loads(raw.decode("utf-8"))
                 save_config(cfg)
                 self._json({"ok": True})
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
+            return
+
+        if path == "/api/canvas":
+            # 保存画布场景：只接受 v/nodes/viewport 三个键，节点数封顶防失控
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                if not isinstance(data.get("nodes"), list):
+                    raise ValueError("nodes must be a list")
+                if len(data["nodes"]) > 2000:
+                    raise ValueError("too many nodes (>2000)")
+                slim = {
+                    "v": data.get("v", 1),
+                    "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "viewport": data.get("viewport"),
+                    "nodes": data["nodes"],
+                }
+                CANVAS_PATH.write_text(
+                    json.dumps(slim, ensure_ascii=False), encoding="utf-8")
+                self._json({"ok": True, "count": len(slim["nodes"])})
             except Exception as e:
                 self._json({"error": str(e)}, 400)
             return
@@ -1873,7 +1934,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {
                     "prompt": body["prompt"],
                     "images": images,
-                    "extra_refs": body.get("extra_refs", []) if ref_mode != "none" else [],
+                    # extra_refs（画布风格锚点等）只在「构图参考」下真正注入
+                    # reference_asset_ids；其它模式上传了也用不上，直接不传。
+                    "extra_refs": body.get("extra_refs", []) if ref_mode == "compose" else [],
                     "model": model, "width": w, "height": h,
                     "batch": int(body.get("batch", cfg["default_batch"])),
                     "negative": body.get("negative", cfg.get("negative", "")),

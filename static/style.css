@@ -235,3 +235,151 @@ button.small { padding: 3px 9px; font-size: 11px; }
 .proc-table button { border: 1px solid var(--red); background: var(--red-soft); color: var(--red); border-radius: 4px; padding: 2px 7px; font-size: 10px; }
 .thread-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .thread-list span { font-size: 10px; background: #faf9f5; border: 1px solid var(--border); border-radius: 4px; padding: 2px 7px; color: var(--muted); }
+
+/* ========================= 视图切换 ========================= */
+.view-switch { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-right: 10px; }
+.view-switch .vs { border: none; background: var(--surface); color: var(--muted); padding: 6px 14px; font-size: 12px; }
+.view-switch .vs.active { background: var(--ink); color: #fff; }
+
+/* ========================= 无限画布 ========================= */
+body[data-view="canvas"] .layout, body[data-view="canvas"] .results { display: none; }
+/* 关键：作者样式 display:grid 会盖掉 HTML hidden 属性的 UA 规则，
+   必须显式规定「非画布视图时隐藏」，否则点「工作台」切不回去 */
+.canvas-view { display: none; }
+body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0; height: calc(100vh - 63px); }
+.cv-board { position: relative; overflow: hidden; background:
+  radial-gradient(circle at 1px 1px, rgba(38,36,31,.10) 1px, transparent 0) #fbfaf7,
+  linear-gradient(rgba(38,36,31,.04) 1px, transparent 0) #fbfaf7;
+  background-size: 48px 48px, 48px 48px; cursor: grab; outline: none; }
+.cv-board.space { cursor: grab; }
+.cv-board:active { cursor: grabbing; }
+.cv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.cv-guides, .cv-marquee { position: absolute; inset: 0; pointer-events: none; }
+.guide { position: absolute; background: var(--red); z-index: 5; }
+.guide.v { top: 0; bottom: 0; width: 1px; }
+.guide.h { left: 0; right: 0; height: 1px; }
+.cv-marquee { border: 1.5px dashed var(--accent); background: rgba(24,95,165,.06); }
+
+/* 节点 */
+.cv-node { position: absolute; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(38,36,31,.10); user-select: none; touch-action: none; }
+.cv-node img { width: 100%; height: 100%; object-fit: cover; border-radius: 7px; display: block; pointer-events: none; }
+.cv-node.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(24,95,165,.25); z-index: 4; }
+/* 风格锚点：赭石描边 + 角标，画布上任何生成都自动把它当画风参考 */
+.cv-node.style-anchor { border: 2px solid #a34a1a; box-shadow: 0 0 0 2px rgba(163,74,26,.35), 0 6px 18px rgba(163,74,26,.25); }
+.cv-anchor-badge { display: none; position: absolute; left: 8px; top: 8px; background: #a34a1a; color: #fff;
+  font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 7px; pointer-events: none; z-index: 4;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35), 0 0 0 1.5px rgba(255,254,250,.75); letter-spacing: .5px; }
+.cv-node.style-anchor .cv-anchor-badge { display: block; }
+/* 当前垫图：靛蓝角标（全局唯一，与工作台「正在使用的垫图」同步） */
+.cv-ref-badge { display: none; position: absolute; left: 8px; bottom: 22px; background: var(--accent); color: #fff;
+  font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 7px; pointer-events: none; z-index: 4;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35), 0 0 0 1.5px rgba(255,254,250,.75); letter-spacing: .5px; }
+.cv-node.ref-current .cv-ref-badge { display: block; }
+/* 合成组：青玉角标（与对端节点的 ⇄ 配对线配套） */
+.cv-pair-badge { display: none; position: absolute; right: 8px; top: 8px; background: #116e60; color: #fff;
+  font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 7px; pointer-events: none; z-index: 4;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35), 0 0 0 1.5px rgba(255,254,250,.75); letter-spacing: .5px; }
+.cv-node.paired { border-color: #116e60; }
+.cv-node.paired .cv-pair-badge { display: block; }
+/* 配对引导模式：第一张图脉冲青玉描边，提示「再点另一张」 */
+@keyframes cvPairPulse { 0%,100% { box-shadow: 0 0 0 3px rgba(17,110,96,.55), 0 6px 18px rgba(17,110,96,.30); }
+  50% { box-shadow: 0 0 0 7px rgba(17,110,96,.25), 0 6px 18px rgba(17,110,96,.45); } }
+.cv-node.pair-pick { border-color: #116e60; animation: cvPairPulse 1.1s ease-in-out infinite; }
+.cv-node.style-anchor.paired { border: 2px solid #a34a1a; box-shadow: 0 0 0 2px rgba(163,74,26,.35), 0 6px 18px rgba(163,74,26,.25); }
+.cv-node.broken { border-color: var(--red); }
+.cv-nlabel { position: absolute; left: 0; right: 0; bottom: -2px; font-size: 11px; color: var(--muted);
+  background: linear-gradient(transparent, rgba(251,250,247,.92) 40%); padding: 10px 6px 3px; border-radius: 0 0 7px 7px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.cv-board.far .cv-nlabel { display: none; }
+.cv-resize { position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border-radius: 4px;
+  background: var(--accent); border: 2px solid #fff; cursor: nwse-resize; display: none; z-index: 5; }
+.cv-node.sel .cv-resize { display: block; }
+
+/* 生成占位 */
+.cv-node.ph { display: grid; place-items: center; }
+.cv-ph { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; text-align: center; }
+.cv-spin { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--border); border-top-color: var(--accent); animation: cvspin 1s linear infinite; }
+.cv-node.ph.running .cv-spin { animation-play-state: running; }
+.cv-node.ph:not(.running) .cv-spin { animation: none; border-top-color: var(--border); }
+.cv-node.ph.error .cv-spin { border-color: var(--red-soft); border-top-color: var(--red); }
+@keyframes cvspin { to { transform: rotate(360deg); } }
+.cv-ph-label { font-size: 13px; font-weight: 600; }
+.cv-ph-stage { font-size: 11px; color: var(--muted); }
+.cv-bar { width: 78%; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.cv-bar span { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+
+/* 工具栏 / 小地图 / 提示 */
+.cv-toolbar { position: absolute; top: 14px; left: 14px; display: flex; align-items: center; gap: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px; z-index: 10;
+  box-shadow: 0 2px 12px rgba(38,36,31,.10); }
+.cv-toolbar button { border: 1px solid var(--border); background: var(--surface); border-radius: 7px; padding: 4px 10px; font-size: 12px; color: var(--ink); }
+.cv-toolbar button:hover { border-color: var(--accent); color: var(--accent); }
+.cv-zoompct { font-size: 12px; color: var(--muted); min-width: 42px; text-align: center; }
+.cv-nodebar { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+  background: var(--ink); color: #fff; border-radius: 10px; padding: 6px 10px; z-index: 11; box-shadow: 0 4px 16px rgba(38,36,31,.3); }
+.cv-nodebar span { font-size: 12px; opacity: .8; margin-right: 4px; }
+.cv-nodebar button { border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.1); color: #fff; border-radius: 7px; padding: 4px 10px; font-size: 12px; }
+.cv-nodebar button:hover { background: rgba(255,255,255,.22); }
+.cv-nodebar button.danger { border-color: #d66a6a; background: rgba(163,45,45,.5); }
+.cv-nodebar button:disabled { opacity: .4; cursor: not-allowed; }
+.cv-nodebar button.on { border-color: #d9955c; background: #a34a1a; }
+.cv-nodebar #cvPairBtn.on { border-color: #4ea895; background: #116e60; }
+.cv-minimap { position: absolute; right: 14px; bottom: 14px; background: rgba(255,254,250,.92); border: 1px solid var(--border);
+  border-radius: 8px; z-index: 10; cursor: pointer; box-shadow: 0 2px 10px rgba(38,36,31,.10); }
+.cv-hint { position: absolute; left: 14px; bottom: 12px; font-size: 11px; color: var(--muted); background: rgba(255,254,250,.85);
+  padding: 3px 10px; border-radius: 6px; pointer-events: none; }
+
+/* 右侧素材面板 */
+.cv-side { border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+.cv-side-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 8px; }
+.cv-assets { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(2, 1fr); grid-auto-rows: 190px; gap: 8px; padding: 8px 16px; align-content: start; }
+/* 不用 aspect-ratio（Chrome88+ 才可靠，旧内核下网格行高塌陷导致缩略图互相叠加）：
+   改为 grid-auto-rows 固定行高，任意支持 grid 的内核都稳定 */
+.cv-asset { position: relative; height: 190px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border); cursor: copy; background: #f2f0ea; }
+.cv-asset img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cv-asset:hover { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.cv-asset span { position: absolute; top: 5px; left: 5px; font-size: 9px; background: rgba(38,36,31,.75); color: #fff; padding: 1px 6px; border-radius: 4px; }
+.cv-asset-empty { grid-column: 1/-1; color: var(--muted); font-size: 12px; text-align: center; padding: 24px 0; }
+.cv-send { border-top: 1px solid var(--border); padding: 14px 16px 18px; }
+.cv-send h3 { margin-bottom: 8px; }
+.cv-send-note { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.cv-send small { display: block; color: var(--muted); font-size: 11px; margin-top: 8px; }
+
+/* 就地生成卡片（点图片弹出，借鉴 infinite-canvas3 Composer 交互） */
+.cv-links { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: visible; }
+.cv-composer { position: absolute; z-index: 14; width: 400px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px 12px;
+  box-shadow: 0 10px 34px rgba(38,36,31,.22); }
+.cv-comp-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.cv-comp-head button { border: none; background: transparent; color: var(--muted); font-size: 14px; padding: 2px 6px; border-radius: 6px; }
+.cv-comp-head button:hover { background: var(--accent-soft); color: var(--ink); }
+.cv-comp-ref { display: flex; gap: 8px; margin-bottom: 8px; min-height: 0; }
+.cv-comp-ref:empty { display: none; }
+.cv-comp-ref .cr-chip { position: relative; width: 64px; height: 80px; border-radius: 8px; overflow: hidden;
+  border: 1.5px solid var(--accent); background: #f2f0ea; }
+.cv-comp-ref .cr-chip.cr-style { border-color: #a34a1a; }
+.cv-comp-ref .cr-badge { position: absolute; left: 0; bottom: 0; right: 0; background: rgba(163,74,26,.92);
+  color: #fff; font-size: 10px; text-align: center; padding: 2px 0; }
+.cv-comp-ref .cr-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cv-comp-ref .cr-x { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; line-height: 14px; text-align: center;
+  border: none; border-radius: 50%; background: rgba(38,36,31,.72); color: #fff; font-size: 10px; padding: 0; }
+.cv-comp-ref .cr-add { width: 64px; height: 80px; border-radius: 8px; border: 1.5px dashed var(--border);
+  background: transparent; color: var(--muted); font-size: 20px; }
+.cv-comp-ref .cr-add:hover { border-color: var(--accent); color: var(--accent); }
+.cv-composer textarea { width: 100%; border: 1px solid transparent; background: transparent; resize: vertical;
+  font-size: 13px; color: var(--ink); min-height: 52px; padding: 4px 2px; }
+.cv-composer textarea:focus { outline: none; border-color: var(--accent); border-radius: 8px; padding: 6px 8px; }
+.cv-comp-status { font-size: 11px; color: var(--muted); min-height: 16px; margin: 2px 0 6px; }
+.cv-comp-status.err { color: var(--red); }
+.cv-comp-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cv-comp-bar select { border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; font-size: 12px;
+  background: var(--surface); color: var(--ink); max-width: 120px; }
+.cv-comp-bar .primary { margin-left: auto; background: var(--ink); color: #fff; border: none; border-radius: 8px;
+  padding: 6px 16px; font-size: 13px; }
+.cv-comp-bar .primary:hover { background: #3a372f; }
+.cv-comp-bar .primary:disabled { opacity: .5; cursor: not-allowed; }
+.cv-comp-dn { display: none; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 8px; }
+.cv-comp-dn.show { display: flex; }
+.cv-comp-dn input { flex: 1; }
+.cv-composer .cv-comp-ref + textarea { border-top: 1px solid var(--border); border-radius: 0; padding-top: 8px; }

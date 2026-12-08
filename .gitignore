@@ -8,6 +8,9 @@ build_temp/
 output/
 config.json
 history.json
+canvas.json
 request-log.jsonl
+_smoke_*.js
+node_modules/
 .DS_Store
 Thumbs.db
