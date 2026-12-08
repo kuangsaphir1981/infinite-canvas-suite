@@ -377,8 +377,16 @@ function renderAnalyze(r) {
   if (!r) { box.hidden = true; return; }
   const recs = (r.recommend || []).map(x =>
     `<span class="rec" data-num="${escapeHtml(x.number)}" title="${escapeHtml(x.name)}">${escapeHtml(x.number)} ${escapeHtml(x.name)}</span>`).join('');
+  const identity = r.identity || '';
+  const signature = (r.signature || []).join('、');
   box.innerHTML = `
     <h4>✦ 图片解读结果</h4>
+    <div class="identity-box">
+      <label for="identityInput"><b>🎯 角色身份</b> <small>认出角色即自动填写，可手动改；出图时会作为最高优先级锁定人物</small></label>
+      <input type="text" id="identityInput" value="${escapeHtml(identity)}" placeholder="例如：蒙奇·D·路飞 / Monkey D. Luffy / 海贼王 One Piece（认不出留空）">
+      <label for="signatureInput" style="margin-top:6px"><b>标志特征</b> <small>发型/帽子/衣服颜色/伤疤等，务必具体</small></label>
+      <input type="text" id="signatureInput" value="${escapeHtml(signature)}" placeholder="例如：白色蓬松卷发、无草帽、白色开襟背心、左脸颊伤疤">
+    </div>
     <p><b>画面描述：</b>${escapeHtml(r.description || '—')}</p>
     <p><b>人物特点：</b>${(r.traits || []).map(escapeHtml).join(' · ') || '—'}</p>
     <p><b>美术建议：</b>${escapeHtml(r.advice || '—')}</p>
@@ -386,6 +394,14 @@ function renderAnalyze(r) {
   box.querySelectorAll('.rec').forEach(el => {
     el.addEventListener('click', () => selectStyle(el.dataset.num));
   });
+  const syncIdentity = () => {
+    state.analysis = state.analysis || {};
+    state.analysis.identity = $('identityInput').value.trim();
+    state.analysis.signature = $('signatureInput').value.split(/[、,，]/).map(s => s.trim()).filter(Boolean);
+  };
+  $('identityInput').addEventListener('input', syncIdentity);
+  $('signatureInput').addEventListener('input', syncIdentity);
+  syncIdentity();
   box.hidden = false;
 }
 
@@ -512,6 +528,8 @@ async function makePrompt() {
         ref_mode: $('refMode').value,
         denoise: parseFloat($('denoise').value),
         mode: $('templateMode').checked ? 'template' : 'llm',
+        identity: (state.analysis && state.analysis.identity) || '',
+        signature: (state.analysis && state.analysis.signature) || [],
       })
     });
     if (d.error) throw new Error(d.error);

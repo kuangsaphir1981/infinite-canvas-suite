@@ -95,7 +95,11 @@ button { cursor: pointer; }
 .analyze-box { margin-top: 10px; }
 .primary.wide { padding: 9px; font-size: 12px; background: linear-gradient(135deg, #8c3b3b, #5a2d2d); }
 .primary.wide:hover { background: #6d2d2d; }
-.analyze-result { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: #faf9f5; font-size: 12px; line-height: 1.6; max-height: 220px; overflow-y: auto; }
+.analyze-result { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: #faf9f5; font-size: 12px; line-height: 1.6; max-height: 420px; overflow-y: auto; }
+.identity-box { background: #fff; border: 1px solid #d8b4b4; border-radius: 8px; padding: 8px 10px; margin: 6px 0 10px; }
+.identity-box label { display: block; color: #7a3030; font-size: 12px; }
+.identity-box label small { color: var(--muted); font-weight: 400; }
+.identity-box input { width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; font-family: inherit; }
 .analyze-result h4 { margin: 0 0 6px; font-size: 12px; color: var(--red); }
 .analyze-result p { margin: 4px 0; }
 .analyze-result .rec { display: inline-block; background: var(--red); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; margin: 3px 4px 0 0; cursor: pointer; }

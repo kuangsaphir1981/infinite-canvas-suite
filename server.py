@@ -667,7 +667,9 @@ def build_analyze_messages(cfg: dict, image_path: str, style_pool: list[dict]) -
     pool = "、".join(f"{s['number']}({s['generation_name']})" for s in style_pool)
     system = "你是中国水墨美术指导。用中文，严格按以下格式输出，不要代码块："
     user = (
-        "仔细看这张图，按四行输出：\n"
+        "仔细看这张图，按六行输出：\n"
+        "身份: <如果认出这是知名动画/漫画/游戏角色，写官方中文名+英文名+作品名，例如「蒙奇·D·路飞 / Monkey D. Luffy / 海贼王 One Piece」；认不出写「未知角色」>\n"
+        "标志: <该角色最标志性的外貌特征，5-8 个逗号分隔：发型发色、帽子、服装颜色、伤疤、配饰；务必写具体，供出图锁身份>\n"
         "描述: <角色/主体、姿态、表情、服装、配色，2-3 句>\n"
         "特点: <4-8 个逗号分隔的视觉特点>\n"
         "建议: <适合什么画风及原因，1 句>\n"
@@ -686,7 +688,8 @@ def build_analyze_messages(cfg: dict, image_path: str, style_pool: list[dict]) -
 def parse_analyze(text: str, style_pool: list[dict]) -> dict:
     """把大模型文本解析成结构化结果，并把推荐编号映射到画风。"""
     valid = {s["number"]: s for s in style_pool}
-    result = {"description": "", "traits": [], "advice": "",
+    result = {"identity": "", "identity_en": "", "signature": [],
+              "description": "", "traits": [], "advice": "",
               "recommend": [], "raw": text}
     for line in text.splitlines():
         line = line.strip()
@@ -697,7 +700,11 @@ def parse_analyze(text: str, style_pool: list[dict]) -> dict:
         else:
             continue
         key, val = key.strip(), val.strip()
-        if key == "描述":
+        if key == "身份":
+            result["identity"] = val
+        elif key == "标志":
+            result["signature"] = [t.strip() for t in re.split(r"[,，、]", val) if t.strip()][:12]
+        elif key == "描述":
             result["description"] = val
         elif key == "特点":
             result["traits"] = [t.strip() for t in re.split(r"[,，、]", val) if t.strip()][:12]
@@ -724,7 +731,18 @@ def build_theme_messages(cfg: dict, analysis: dict, style: dict,
         "no explanation, no quotes. Be concrete and vivid: describe the subject's identity, "
         "pose, expression, clothing, signature details and the atmosphere that will be painted."
     )
+    identity = analysis.get("identity", "") or ""
+    signature = "、".join(analysis.get("signature") or [])
+    identity_lock = (
+        f"\n【最高优先级·人物身份锁】参考图角色身份：{identity}。\n"
+        f"标志性外貌（必须保留，不可臆造或替换）：{signature}。\n"
+        "画面主题必须严格基于以上真实身份与标志特征来写，绝对不要添加该角色没有的标志物"
+        "（例如：五档路飞没有草帽、不穿红背心蓝短裤），也不要改变发色、帽子、服装颜色。\n"
+        "若描述与身份冲突，一律以身份与标志特征为准。\n"
+        if identity and identity != "未知角色" else ""
+    )
     user = (
+        f"{identity_lock}"
         f"参考图的画面描述：{analysis.get('description', '')}\n"
         f"参考图的人物/画面特点：{traits}\n"
         f"美术指导建议：{analysis.get('advice', '')}\n"
@@ -742,8 +760,26 @@ def build_theme_messages(cfg: dict, analysis: dict, style: dict,
     ]
 
 
+def _identity_anchor(identity: str, signature: list | str) -> str:
+    """把角色身份与标志特征编译成 prompt 里的最高优先级锚点段。"""
+    identity = (identity or "").strip()
+    if not identity or identity in ("未知角色", "unknown", "Unknown"):
+        return ""
+    sig = signature if isinstance(signature, str) else "、".join(signature or [])
+    # 中文身份译成英文提示，Qwen/FLUX 对知名 IP 名字有训练知识
+    en = re.findall(r"[A-Za-z][A-Za-z·.\'\-\s]{2,}", identity)
+    en_name = max(en, key=len).strip() if en else identity
+    return (
+        f"CHARACTER IDENTITY (ABSOLUTE PRIORITY — invoke the model's knowledge of this franchise): "
+        f"{en_name} ({identity}). Signature features that MUST be preserved exactly: {sig}. "
+        "Do NOT invent signature items this character does not have; do NOT change hair color, "
+        "hat, outfit colors or iconic marks. The result must be unmistakably this same character.\n"
+    )
+
+
 def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
-                     ref_mode: str = "compose") -> str:
+                     ref_mode: str = "compose", identity: str = "",
+                     signature: list | str | None = None) -> str:
     traits = style["traits"].replace("避免", "avoid").replace("不要", "do not")
     if ref_mode == "lineart":
         ref_rule = (
@@ -774,6 +810,7 @@ def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
         "no headings, no bullet points, no Chinese characters.\n\n"
         f"Art style to apply (HIGHEST PRIORITY): {style['generation_name']} "
         f"(reference artist/style: {style['reference']}).\n"
+        f"{_identity_anchor(identity, signature or [])}\n"
         f"Style traits (translate to vivid English): {traits}\n"
         f"Subject / theme described by the user: {theme}\n"
         f"Canvas ratio: {ratio}\n"
@@ -787,10 +824,12 @@ def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
 
 
 def generate_prompt_llm(cfg: dict, style: dict, theme: str, extra: str,
-                        ratio: str, reference: bool, ref_mode: str = "compose") -> tuple[str, str]:
+                        ratio: str, reference: bool, ref_mode: str = "compose",
+                        identity: str = "", signature: list | str | None = None) -> tuple[str, str]:
     messages = [
         {"role": "system", "content": "You are a terse image prompt writer. Output only the final prompt."},
-        {"role": "user", "content": build_llm_prompt(style, theme, extra, ratio, cfg, ref_mode)},
+        {"role": "user", "content": build_llm_prompt(style, theme, extra, ratio, cfg, ref_mode,
+                                                     identity, signature)},
     ]
     text, _ = strata_chat(cfg, messages, max_tokens=1200, temperature=0.7)
     if not text:
@@ -798,11 +837,16 @@ def generate_prompt_llm(cfg: dict, style: dict, theme: str, extra: str,
     # Qwen 图生图能直接理解中文：把用户补充要求原文再钉一次，防止 LLM 压缩时丢掉。
     if ref_mode in ("style", "lineart") and extra:
         text = f"{text} [MANDATORY: {extra}]"
+    # 身份锚点同样再钉一次，确保 LLM 压缩后角色名仍在最终 prompt 里。
+    anchor = _identity_anchor(identity, signature or [])
+    if anchor and anchor.strip() not in text:
+        text = anchor.strip() + " " + text
     return text, "llm"
 
 
 def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
-                             reference: bool, ref_mode: str = "compose") -> tuple[str, str]:
+                             reference: bool, ref_mode: str = "compose",
+                             identity: str = "", signature: list | str | None = None) -> tuple[str, str]:
     if ref_mode == "lineart":
         ref = (
             "The uploaded image is an EXACT black line-art guide. Follow its lines precisely for "
@@ -827,6 +871,7 @@ def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
         ref, redraw = "", ""
     parts = [
         f"Style (HIGHEST PRIORITY): {style['generation_name']}.",
+        _identity_anchor(identity, signature or []).strip(),
         f"Reference artist and style: {style['reference']}.",
         f"Core style traits: {style['traits']}",
         f"Theme: {theme}",
@@ -849,6 +894,8 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
         ratio = body.get("ratio", "2:3")
         reference = bool(body.get("reference", True))
         ref_mode = body.get("ref_mode", "compose" if reference else "none")
+        identity = body.get("identity", "") or ""
+        signature = body.get("signature", "") or ""
         reset_workflow(use_llm=(mode == "llm"))
 
         if mode == "llm":
@@ -857,10 +904,12 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
             if not ok:
                 raise RuntimeError(f"Strata 启动失败: {msg}")
             mark_step("prompt", "running", f"模型就绪，正在撰写 prompt… ({msg})")
-            prompt, source = generate_prompt_llm(cfg, style, theme, extra, ratio, reference, ref_mode)
+            prompt, source = generate_prompt_llm(cfg, style, theme, extra, ratio, reference, ref_mode,
+                                                  identity, signature)
         else:
             mark_step("prompt", "running", "离线模板编译中…")
-            prompt, source = generate_prompt_template(style, theme, extra, ratio, reference, ref_mode)
+            prompt, source = generate_prompt_template(style, theme, extra, ratio, reference, ref_mode,
+                                                       identity, signature)
 
         if p.get("status") == "timeout":
             return  # 看门狗已判超时，丢弃迟到结果
@@ -873,7 +922,7 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
             prompt, source = generate_prompt_template(
                 style, body.get("theme", ""), body.get("extra", ""),
                 body.get("ratio", "2:3"), bool(body.get("reference", True)),
-                body.get("ref_mode", "compose"))
+                body.get("ref_mode", "compose"), identity, signature)
             mark_step("prompt", "done", f"大模型失败，已用模板兜底（{type(e).__name__}）")
             p.update(status="done", prompt=prompt,
                      source=f"template (LLM failed: {type(e).__name__})",
@@ -961,27 +1010,61 @@ LINEART_PROMPT = (
 )
 
 
-def deterministic_lineart(src_path: Path) -> str:
-    """无 GPU、零等待：用 Pillow 从原图抽黑白结构线稿，人脸/姿态/衣服轮廓完全保留。"""
-    im = Image.open(src_path).convert("L")
-    im = ImageOps.autocontrast(im, cutoff=1)
-    im = im.filter(ImageFilter.GaussianBlur(1.2))
-    edges = im.filter(ImageFilter.FIND_EDGES)
-    edges = ImageOps.autocontrast(edges, cutoff=2)
-    bw = edges.point(lambda p: 0 if p > 105 else 255)
-    bw = bw.filter(ImageFilter.MinFilter(3))
+def _is_lineart(im: "Image.Image") -> bool:
+    """判断原图是否已经是黑白线稿：彩色占比极低 + 亮背景占比高。"""
+    small = im.convert("RGB")
+    small.thumbnail((400, 400))
+    px = list(small.getdata())
+    n = len(px) or 1
+    colored = sum(1 for r, g, b in px if max(r, g, b) - min(r, g, b) > 28) / n
+    g = small.convert("L")
+    light = sum(1 for p in g.getdata() if p > 215) / n
+    return colored < 0.06 and light > 0.55
+
+
+def deterministic_lineart(src_path: Path) -> tuple[str, str]:
+    """无 GPU、零等待：智能抽结构线稿，返回 (路径, 采用策略)。
+
+    关键修复：若原图本身就是黑白线稿（尤其是低分辨率图），跳过二次 FIND_EDGES，
+    否则会把细线打成断续噪点。改为放大 + 对比度增强 + 二值化 + 形态学连接断线。
+    """
+    im = Image.open(src_path).convert("RGB")
+    lineart = _is_lineart(im)
+    # 低分辨率先放大，避免细线在边缘检测/二值化时断裂
+    min_side = min(im.size)
+    if min_side < 900:
+        scale = 1400 / min_side
+        im = im.resize((int(im.width * scale), int(im.height * scale)),
+                       Image.Resampling.LANCZOS)
+    gray = im.convert("L")
+    if lineart:
+        # 原图已是线稿：只需增强对比、去浅灰噪、连接断线，绝不再做边缘检测
+        gray = ImageOps.autocontrast(gray, cutoff=1)
+        bw = gray.point(lambda p: 0 if p < 165 else 255)
+        # 闭运算：先膨胀补断线，再腐蚀回原宽度，避免线条断续
+        bw = bw.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+        strategy = "原图即线稿·增强保留"
+    else:
+        # 彩色/写实图：高斯去噪后边缘检测
+        gray = ImageOps.autocontrast(gray, cutoff=1)
+        gray = gray.filter(ImageFilter.GaussianBlur(1.2))
+        edges = gray.filter(ImageFilter.FIND_EDGES)
+        edges = ImageOps.autocontrast(edges, cutoff=2)
+        bw = edges.point(lambda p: 0 if p > 105 else 255)
+        bw = bw.filter(ImageFilter.MinFilter(3))
+        strategy = "彩色图·边缘检测"
     dst = OUTPUT / f"lineart_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
     bw.convert("RGB").save(dst)
-    return str(dst)
+    return str(dst), strategy
 
 
 def prepare_lineart(src_path: Path, asset_id: str, base: str, w: int, h: int,
                     j: dict) -> tuple[str, str]:
-    """优先本地确定性线稿；Pillow 不可用时回退到 AI 线稿（Qwen 图生图）。"""
+    """优先本地智能线稿；Pillow 不可用时回退到 AI 线稿（Qwen 图生图）。"""
     if HAS_PIL:
         try:
-            path = deterministic_lineart(src_path)
-            return path, "本地确定性线稿"
+            path, strategy = deterministic_lineart(src_path)
+            return path, strategy
         except Exception:
             pass
     path = generate_lineart_asset(asset_id, base, w, h, j)
