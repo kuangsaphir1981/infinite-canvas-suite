@@ -81,6 +81,7 @@ button { cursor: pointer; }
 .ref-mode .denoise-row input[type=range] { flex: 1; accent-color: #8c3b3b; }
 .ref-mode .denoise-row span { min-width: 28px; text-align: right; font-weight: 600; color: var(--text); }
 .ref-mode small { display: block; margin-top: 6px; font-size: 10px; line-height: 1.5; color: var(--muted); }
+.ref-mode .denoise-note { color: #8c3b3b; }
 .ref-mode.off { opacity: .5; }
 .muted-inline { font-size: 10px; opacity: .75; }
 .run-status { margin-top: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid #cfe0cf; background: #f2f8f2; color: #315c3a; font-size: 10px; line-height: 1.5; word-break: break-all; }
@@ -132,6 +133,7 @@ textarea { margin-bottom: 8px; }
 button.small { padding: 3px 9px; font-size: 11px; }
 .prompt-box { margin-top: 10px; }
 .prompt-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.prompt-warn { margin-top: 8px; padding: 7px 9px; border: 1px solid #e8c9a0; border-radius: 6px; background: #fdf5e8; color: #7a5321; font-size: 11px; line-height: 1.5; }
 #promptText { font-size: 12px; background: #faf9f5; }
 
 /* 工作流进度 */

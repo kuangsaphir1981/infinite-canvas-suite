@@ -219,13 +219,69 @@ def file_fingerprint(path: str) -> str:
         return "unreadable"
 
 
+STRUCTURE_LOCK_CLAUSE = (
+    "[STRUCTURE LOCK — HIGHEST PRIORITY, OVERRIDES ANY CONFLICTING TEXT] "
+    "Treat the uploaded black line-art as an EXACT structural template, not merely inspiration. "
+    "Preserve the exact head angle/tilt, facial expression, eye and eyebrow shapes, hair silhouette, "
+    "the near/far order and positions of both hands, shoulder angle, chest rope knot, garment folds "
+    "and body proportions. Do NOT straighten the head into a frontal symmetrical portrait, do NOT "
+    "repose the figure, and do NOT add glowing eyes, a red eye beam, hats or any accessory that is "
+    "not clearly drawn in the reference. Ink washes, dry-brush texture and splatters are allowed "
+    "only around the locked structure. "
+    "[MANDATORY: 严格贴合上传线稿的头部倾斜角度、五官、发型轮廓、双拳前后位置、胸前绳结、衣褶与身体比例；"
+    "禁止改成正面标准像，禁止改动姿势，禁止凭空添加红色光线、发光眼、草帽或线稿里没有的物件；"
+    "水墨晕染、飞白和溅墨只能加在不破坏结构的区域。]"
+)
+
+
+def enforce_structure_lock(prompt: str, ref_mode: str) -> str:
+    """线稿保形时把结构锁钉在最终 prompt 末尾，LLM 改写也不能覆盖。"""
+    if ref_mode != "lineart" or not prompt:
+        return prompt
+    # 清掉 FLUX 参考图专用措辞，避免 Qwen 把它理解成"照着文字重新画一张"。
+    for old, new in (
+        ("based on the first image", "based strictly on the uploaded line art"),
+        ("the first image", "the uploaded line art"),
+        ("attached image", "uploaded line art"),
+        ("reference image", "uploaded line art"),
+    ):
+        prompt = re.sub(re.escape(old), new, prompt, flags=re.IGNORECASE)
+    if "STRUCTURE LOCK" in prompt:
+        return prompt
+    return prompt.rstrip() + "\n\n" + STRUCTURE_LOCK_CLAUSE
+
+
+def safe_denoise(ref_mode: str, value, default: float = 0.72) -> float:
+    """线稿/风格重绘强度过高会把脸和姿势改掉；这里做硬上限。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = float(default)
+    if ref_mode in ("lineart", "style"):
+        return max(0.35, min(0.75, v))
+    return max(0.05, min(1.0, v))
+
+
+def append_snapshot_log(snap: dict, stage: str) -> None:
+    """快照双写：提交时一份，生成参数确定后再写一份完整版，便于事后核对真图生图。"""
+    try:
+        rec = dict(snap)
+        rec["log_stage"] = stage
+        rec["logged"] = time.time()
+        with REQUEST_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def build_request_snapshot(body: dict, images: list, chosen: dict,
                            ratio: str, w: int, h: int, steps, cfg: dict) -> dict:
     """记录本次出图的完整实际参数；任务状态与磁盘日志双写，便于事后排查。"""
     batch = int(body.get("batch", cfg["default_batch"]))
+    ref_mode = body.get("ref_mode", "compose")
     snap = {
         "created": time.time(),
-        "ref_mode": body.get("ref_mode", "compose"),
+        "ref_mode": ref_mode,
         "images": images,
         "image_sha12": [file_fingerprint(p) for p in images],
         "model": chosen.get("id", ""),
@@ -233,17 +289,14 @@ def build_request_snapshot(body: dict, images: list, chosen: dict,
         "ratio": ratio,
         "width": w, "height": h,
         "batch": batch,
-        "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
+        "denoise": safe_denoise(ref_mode, body.get("denoise", 0.72)),
+        "denoise_requested": body.get("denoise", 0.72),
         "steps": steps,
         "use_llm": bool(body.get("use_llm", True)),
         "prompt": body["prompt"],
         "prompt_chars": len(body.get("prompt", "")),
     }
-    try:
-        with REQUEST_LOG_PATH.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(snap, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    append_snapshot_log(snap, "submitted")
     return snap
 
 
@@ -280,9 +333,9 @@ def step_estimate(key: str, default: float) -> float:
     return float(default)
 
 
-def new_workflow(use_llm: bool = True) -> dict:
+def new_workflow(use_llm: bool = True, keys: list[tuple[str, str, float]] | None = None) -> dict:
     steps = []
-    for key, name, default_est in STEP_DEFS:
+    for key, name, default_est in (keys or STEP_DEFS):
         est = step_estimate(key, default_est)
         if key == "prompt" and not use_llm:
             est = 2
@@ -316,10 +369,11 @@ def ensure_workflow(use_llm: bool = True) -> None:
             WORKFLOW.update(new_workflow(use_llm))
 
 
-def reset_workflow(use_llm: bool = True) -> None:
+def reset_workflow(use_llm: bool = True,
+                   keys: list[tuple[str, str, float]] | None = None) -> None:
     with STATE_LOCK:
         WORKFLOW.clear()
-        WORKFLOW.update(new_workflow(use_llm))
+        WORKFLOW.update(new_workflow(use_llm, keys))
 
 
 def mark_step(key: str, status: str, detail: str = "", fraction: float | None = None) -> None:
@@ -669,8 +723,10 @@ def build_analyze_messages(cfg: dict, image_path: str, style_pool: list[dict]) -
     user = (
         "仔细看这张图，按六行输出：\n"
         "身份: <如果认出这是知名动画/漫画/游戏角色，写官方中文名+英文名+作品名，例如「蒙奇·D·路飞 / Monkey D. Luffy / 海贼王 One Piece」；认不出写「未知角色」>\n"
-        "标志: <该角色最标志性的外貌特征，5-8 个逗号分隔：发型发色、帽子、服装颜色、伤疤、配饰；务必写具体，供出图锁身份>\n"
-        "描述: <角色/主体、姿态、表情、服装、配色，2-3 句>\n"
+        "标志: <该角色最标志性的外貌特征，5-8 个逗号分隔：发型发色、帽子、服装颜色、伤疤、配饰；务必写具体，供出图锁身份。"
+        "若原图是黑白线稿，只写图中真正可见的形状与轮廓，绝对不要推断颜色（例如红色光线、蓝色短裤），"
+        "不确定的颜色一律不写；斜线/墨迹不要脑补成发光特效>\n"
+        "描述: <角色/主体、姿态、表情、服装、配色，2-3 句；黑白线稿只描述线条可见内容，不要猜测颜色>\n"
         "特点: <4-8 个逗号分隔的视觉特点>\n"
         "建议: <适合什么画风及原因，1 句>\n"
         "推荐: <从候选画风中挑 3-5 个编号，逗号分隔>\n\n"
@@ -911,6 +967,9 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
             prompt, source = generate_prompt_template(style, theme, extra, ratio, reference, ref_mode,
                                                        identity, signature)
 
+        # 最终 prompt 统一钉结构锁：无论来自 LLM 还是模板，用户看到的与出图用的是同一份。
+        prompt = enforce_structure_lock(prompt, ref_mode)
+
         if p.get("status") == "timeout":
             return  # 看门狗已判超时，丢弃迟到结果
         mark_step("prompt", "done", "Prompt 已就绪")
@@ -923,6 +982,7 @@ def run_prompt_job(pid: str, cfg: dict, style: dict, body: dict) -> None:
                 style, body.get("theme", ""), body.get("extra", ""),
                 body.get("ratio", "2:3"), bool(body.get("reference", True)),
                 body.get("ref_mode", "compose"), identity, signature)
+            prompt = enforce_structure_lock(prompt, body.get("ref_mode", "compose"))
             mark_step("prompt", "done", f"大模型失败，已用模板兜底（{type(e).__name__}）")
             p.update(status="done", prompt=prompt,
                      source=f"template (LLM failed: {type(e).__name__})",
@@ -936,11 +996,16 @@ def run_analyze_job(aid: str, cfg: dict, body: dict) -> None:
     """异步：图片解读（analyze）或结合画风生成主题（theme）。"""
     a = ANALYZE_JOBS[aid]
     a["updated"] = time.time()
+    mode = body.get("mode", "analyze")
+    label = "本地大模型生成主题" if mode == "theme" else "本地大模型看图解读"
+    # 解读 / 主题走独立的小工作流，前端工作流面板与「生成 Prompt / 出图」共用同一套进度显示。
+    reset_workflow(keys=[("analyze", label, 60)])
+    mark_step("analyze", "running", "正在唤醒本地大模型…")
     try:
-        mode = body.get("mode", "analyze")
         ok, msg = start_strata_if_needed()
         if not ok:
             raise RuntimeError(f"Strata 启动失败: {msg}")
+        mark_step("analyze", "running", f"模型就绪，正在{'写主题' if mode == 'theme' else '看图解读'}…")
         styles = load_styles()
         if mode == "theme":
             analysis = body.get("analysis") or {}
@@ -949,9 +1014,11 @@ def run_analyze_job(aid: str, cfg: dict, body: dict) -> None:
                 raise RuntimeError("请先选择一个画风")
             messages = build_theme_messages(
                 cfg, analysis, style, body.get("extra", ""), body.get("ratio", "2:3"))
-            text, _ = strata_chat(cfg, messages, max_tokens=800, temperature=0.7)
+            # reasoning 会吃 token，800 时曾返回空内容；提高到 1600 保证主题有输出预算。
+            text, _ = strata_chat(cfg, messages, max_tokens=1600, temperature=0.7)
             if not text:
                 raise RuntimeError("大模型返回空内容")
+            mark_step("analyze", "done", "主题已生成")
             a.update(status="done", theme=text.strip(), updated=time.time())
         else:
             image = body.get("image", "")
@@ -967,9 +1034,15 @@ def run_analyze_job(aid: str, cfg: dict, body: dict) -> None:
             if not text:
                 raise RuntimeError("大模型返回空内容")
             result = parse_analyze(text, styles)
+            mark_step("analyze", "done", f"已识别：{result.get('identity') or '未知角色'}")
             a.update(status="done", result=result, updated=time.time())
     except Exception as e:
-        a.update(status="error", error=f"{type(e).__name__}: {e}", updated=time.time())
+        msg = f"{type(e).__name__}: {e}"
+        mark_step("analyze", "error", msg)
+        finish_workflow(msg)
+        a.update(status="error", error=msg, updated=time.time())
+    else:
+        finish_workflow()
 
 
 def cancel_remote_job(j: dict) -> None:
@@ -1186,7 +1259,7 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
         if effective_mode == "style" and asset_ids:
             # Qwen Image 图生图：denoise 决定对原图的重绘强度，风格指令才能真正生效。
             gen["image_asset_id"] = asset_ids[0]
-            gen["denoise"] = float(payload.get("denoise", 0.72))
+            gen["denoise"] = safe_denoise(effective_mode, payload.get("denoise", 0.72))
         elif asset_ids:
             # 原行为：FLUX 3 参考图更适合「照着原图编辑 / 保持角色一致」。
             gen["reference_asset_ids"] = asset_ids + payload.get("extra_refs", [])
@@ -1202,6 +1275,7 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
                 "reference_asset_ids": gen.get("reference_asset_ids"),
                 "denoise": gen.get("denoise"), "steps": gen.get("steps"),
             }
+            append_snapshot_log(snap, "final")
         d = http_json(base + "/api/generate/image", "POST", gen, timeout=120)
         j["remote_job"] = d.get("job_id") or d.get("id")
         mark_step("submit", "done", f"NVAI 任务 {j['remote_job']}")
@@ -1291,6 +1365,7 @@ def watchdog_loop() -> None:
             with STATE_LOCK:
                 jobs = list(JOBS.items())
                 prompts = list(PROMPT_JOBS.items())
+                analyzes = list(ANALYZE_JOBS.items())
             for jid, j in jobs:
                 if j.get("status") in ("done", "error", "cancelled"):
                     continue
@@ -1315,6 +1390,15 @@ def watchdog_loop() -> None:
                     mark_step("prompt", "error", p["error"])
                     finish_workflow(p["error"])
                     print(f"[watchdog] prompt {pid}: {p['error']}")
+            for aid, a in analyzes:
+                if a.get("status") == "running" and now - a.get("updated", now) > \
+                        float(cfg.get("prompt_timeout", 420)):
+                    a["status"] = "timeout"
+                    a["error"] = "防卡死：本地大模型看图超时，请重启 Strata 或重试"
+                    a["updated"] = now
+                    mark_step("analyze", "error", a["error"])
+                    finish_workflow(a["error"])
+                    print(f"[watchdog] analyze {aid}: {a['error']}")
         except Exception as e:
             print(f"[watchdog] error: {e}")
 
@@ -1742,6 +1826,20 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = load_config()
                 ratio = body.get("ratio", cfg["default_ratio"])
                 ref_mode = body.get("ref_mode", "compose")
+                # Prompt 与垫图模式强绑定：构图参考写的 "based on the first image / spiral eyes"
+                # 拿到线稿保形里会让 Qwen 凭空画漩涡眼。检测到模式不匹配直接拦下。
+                prompt_ref_mode = body.get("prompt_ref_mode")
+                if prompt_ref_mode and prompt_ref_mode != ref_mode:
+                    names = {"lineart": "线稿保形", "style": "风格重绘",
+                             "compose": "构图参考", "none": "不传图"}
+                    self._json({"error": (
+                        f"当前 Prompt 是按「{names.get(prompt_ref_mode, prompt_ref_mode)}」生成的，"
+                        f"与本次垫图模式「{names.get(ref_mode, ref_mode)}」不匹配。"
+                        "请重新点击「生成 Prompt」后再出图；若这是您手写的 Prompt，请直接编辑文本框即可解除锁定。"
+                    )}, 400)
+                    return
+                # 即使前端 prompt 被 LLM 改写或手工编辑过，线稿保形也要以结构锁为最高优先级。
+                body["prompt"] = enforce_structure_lock(body.get("prompt", ""), ref_mode)
                 images = body.get("images", [])
                 if ref_mode == "none":
                     images = []
@@ -1780,7 +1878,7 @@ class Handler(BaseHTTPRequestHandler):
                     "batch": int(body.get("batch", cfg["default_batch"])),
                     "negative": body.get("negative", cfg.get("negative", "")),
                     "ref_mode": ref_mode,
-                    "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
+                    "denoise": safe_denoise(ref_mode, body.get("denoise", 0.72)),
                     "steps": steps,
                 }
                 threading.Thread(target=run_nvai_job, args=(jid, cfg, payload),

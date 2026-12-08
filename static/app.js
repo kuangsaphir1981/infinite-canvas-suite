@@ -5,6 +5,7 @@ const state = {
   kind: 'all',
   group: '',
   prompt: '',
+  promptMode: null,
   activeJob: null,
   activePrompt: null,
   activeAnalyze: null,
@@ -30,12 +31,23 @@ function highlight(text, kw) {
 
 const $ = (id) => document.getElementById(id);
 
+function modeLabel(mode) {
+  return { lineart: '线稿保形', style: '风格重绘', compose: '构图参考', none: '不传图' }[mode] || mode || '未知';
+}
+
+let prevRefMode = $('refMode') ? $('refMode').value : null;
+
 function syncRefMode() {
   const mode = $('refMode').value;
   const use = $('useReference');
   const box = $('refModeBox');
   const denoiseBox = $('denoiseBox');
   const hint = $('refHint');
+  const slider = $('denoise');
+  // 线稿保形：强度上限 0.75。超过这个值会把歪头/双拳等结构冲掉，看起来像文生图。
+  slider.max = mode === 'lineart' ? '0.75' : '0.95';
+  if (mode === 'lineart' && parseFloat(slider.value) > 0.75) slider.value = '0.72';
+  $('denoiseVal').textContent = Number(slider.value).toFixed(2);
   if (mode === 'none') {
     use.checked = false;
     box.classList.add('off');
@@ -46,13 +58,30 @@ function syncRefMode() {
     box.classList.remove('off');
     denoiseBox.hidden = mode === 'compose';
     hint.textContent = mode === 'lineart'
-      ? '线稿保形：本地即时抽黑白结构线稿，再在线稿上做水墨风格化；脸、表情、动作、衣服和人物身份最大程度保留，25 步更快更稳。'
+      ? '线稿保形：本地抽黑白结构线稿 → 上传为图生图底图，并在 prompt 末尾钉死结构锁（头部角度、五官、双拳位置、绳结、衣褶）；重绘强度建议 ≤0.75，25 步更稳。'
       : mode === 'style'
         ? '风格重绘：直接重绘原图，速度快，但人物脸和特征可能改变。'
         : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
   }
   updateModelSelection();
   updateRunStatus();
+
+  // Prompt 是按生成时的垫图模式写的；切换模式后必须重生成，否则会拿 FLUX 参考图 prompt
+  // 去喂 Qwen 线稿，模型会照着文字凭空画漩涡眼/额头标记。
+  if (prevRefMode && prevRefMode !== mode && state.prompt) {
+    const warn = $('promptModeWarn');
+    if (warn) {
+      warn.hidden = false;
+      warn.textContent = `⚠ 当前 Prompt 是按「${modeLabel(prevRefMode)}」生成的，已切换到「${modeLabel(mode)}」。`
+        + (state.promptMode ? '正在自动重新生成…' : '若为手写 Prompt，请确认内容与当前模式一致。');
+    }
+    if (state.promptMode && state.promptMode !== mode && !state.activePrompt && !state.activeJob) {
+      setTimeout(() => {
+        if ($('refMode').value === mode && state.promptMode && state.promptMode !== mode) makePrompt();
+      }, 250);
+    }
+  }
+  prevRefMode = mode;
 }
 
 function updateRunStatus() {
@@ -65,8 +94,10 @@ function updateRunStatus() {
   };
   const m = state.models.find(x => x.id === $('modelSelect').value);
   const img = state.uploadedPath ? state.uploadedPath.split(/[\\/]/).pop() : '未上传';
-  box.textContent = `模式：${names[mode] || mode} · 模型：${m ? m.name : '自动'} · 参考图：${img} · 强度：${Number($('denoise').value).toFixed(2)}`;
-  box.classList.toggle('warn', mode === 'none' || mode === 'style' || !state.uploadedPath);
+  const d = Number($('denoise').value);
+  box.textContent = `模式：${names[mode] || mode} · 模型：${m ? m.name : '自动'} · 参考图：${img} · 强度：${d.toFixed(2)}`
+    + (mode === 'lineart' ? ' · 图生图底图=本地线稿 · 结构锁已启用' : '');
+  box.classList.toggle('warn', mode === 'none' || mode === 'style' || !state.uploadedPath || (mode === 'lineart' && d > 0.75));
 }
 
 function bestModelForMode(mode) {
@@ -251,6 +282,12 @@ function bindEvents() {
   $('btnAnalyze').addEventListener('click', analyzeImage);
   $('btnMakeTheme').addEventListener('click', makeTheme);
   $('refMode').addEventListener('change', syncRefMode);
+  $('promptText').addEventListener('input', () => {
+    // 用户手工编辑后不再视为"按某模式自动生成"，后端不再做模式匹配拦截。
+    state.promptMode = null;
+    state.prompt = $('promptText').value;
+    if ($('promptModeWarn')) $('promptModeWarn').hidden = true;
+  });
   $('btnRefreshModels').addEventListener('click', () => loadModels(true));
   // useReference 仅为状态指示灯，不再是第二数据源；唯一开关是 refMode。
   $('denoise').addEventListener('input', () => {
@@ -335,6 +372,8 @@ async function analyzeImage() {
       body: JSON.stringify({ mode: 'analyze', image: state.uploadedPath }),
     });
     if (d.error) throw new Error(d.error);
+    state.activeAnalyze = d.analyze_job_id;
+    startWorkflowPolling();
     pollAnalyze(d.analyze_job_id, 'analyze');
   } catch (e) {
     alert('图片解读失败: ' + e.message);
@@ -347,9 +386,11 @@ function pollAnalyze(id, mode) {
   const timer = setInterval(async () => {
     try {
       const a = await api('/api/analyze?id=' + id);
+      await pollWorkflowOnce();
       if (a.status === 'done') {
         clearInterval(timer);
         state.activeAnalyze = null;
+        setTimeout(pollWorkflowOnce, 400);
         if (mode === 'theme') {
           $('themeInput').value = a.theme || '';
           $('btnMakeTheme').textContent = '✓ 已生成，可手动修改主题';
@@ -361,9 +402,10 @@ function pollAnalyze(id, mode) {
           $('btnAnalyze').textContent = '✦ 重新解读图片';
           updateThemeSuggest();
         }
-      } else if (['error', 'cancelled'].includes(a.status)) {
+      } else if (['error', 'cancelled', 'timeout'].includes(a.status)) {
         clearInterval(timer);
         state.activeAnalyze = null;
+        setTimeout(pollWorkflowOnce, 400);
         alert('分析失败: ' + (a.error || a.status));
         $('btnAnalyze').disabled = false;
         $('btnAnalyze').textContent = '✦ AI 解读图片 · 分析人物与推荐画风';
@@ -421,6 +463,7 @@ async function makeTheme() {
     });
     if (d.error) throw new Error(d.error);
     state.activeAnalyze = d.analyze_job_id;
+    startWorkflowPolling();
     pollAnalyze(d.analyze_job_id, 'theme');
   } catch (e) {
     alert('生成主题失败: ' + e.message);
@@ -551,7 +594,9 @@ function pollPromptJob(id) {
         if (state.activePrompt !== id) return;
         state.activePrompt = null;
         state.prompt = p.prompt;
+        state.promptMode = $('refMode').value;
         $('promptText').value = p.prompt;
+        if ($('promptModeWarn')) $('promptModeWarn').hidden = true;
         $('promptSource').textContent = p.source && p.source.startsWith('template')
           ? '模板生成' : 'Strata 大模型生成';
         $('btnGenerate').disabled = false;
@@ -584,6 +629,7 @@ async function generate() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: $('promptText').value.trim(),
+        prompt_ref_mode: state.promptMode || undefined,
         images: state.uploadedPath && refMode !== 'none' ? [state.uploadedPath] : [],
         ratio: $('ratioSelect').value,
         batch: parseInt($('batchSelect').value),
@@ -624,7 +670,10 @@ function renderJobDiagnostics(j) {
     $('lineartBox').hidden = false;
     $('lineartImg').src = '/output/' + encodeURIComponent(j.lineart_path.split(/[\\/]/).pop());
     $('lineartMeta').textContent = (snap && snap.lineart && snap.lineart.method
-      ? snap.lineart.method : '结构线稿') + ' · 结构已锁定';
+      ? snap.lineart.method : '结构线稿')
+      + ' · 结构锁已启用 · 强度 ' + (snap ? Number(snap.denoise).toFixed(2) : '—')
+      + (snap && snap.effective_generation && snap.effective_generation.image_asset_id
+        ? ' · 图生图底图已上传' : '');
   }
 }
 

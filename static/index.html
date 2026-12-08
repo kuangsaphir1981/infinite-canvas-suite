@@ -65,9 +65,10 @@
           </select>
         </label>
         <label class="denoise-row" id="denoiseBox">重绘强度
-          <input type="range" id="denoise" min="0.35" max="0.95" step="0.05" value="0.72">
+          <input type="range" id="denoise" min="0.35" max="0.75" step="0.05" value="0.72">
           <span id="denoiseVal">0.72</span>
         </label>
+        <small class="denoise-note">线稿保形建议 0.65–0.75；超过 0.75 会把头部角度、双拳位置冲掉，看起来像文生图。</small>
         <small id="refHint">线稿保形：本地即时把原图抽成黑白结构线稿，再在线稿上做水墨风格化；脸、表情、动作、衣服和人物身份最大程度保留，25 步出图更稳更快。</small>
         <div class="run-status" id="runStatus">当前设置：读取中…</div>
       </div>
@@ -109,6 +110,7 @@
         <div class="prompt-head"><span>Prompt 预览（可直接编辑）</span><span id="promptSource"></span></div>
         <textarea id="promptText" rows="5" placeholder="点击上方按钮生成 prompt…"></textarea>
       </div>
+      <div id="promptModeWarn" class="prompt-warn" hidden></div>
       <button id="btnGenerate" class="primary large" disabled>开始出图</button>
 
       <!-- 工作流进度与步骤 -->
