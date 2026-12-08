@@ -10,6 +10,7 @@ const state = {
   activeAnalyze: null,
   analysis: null,
   resultFiles: [],
+  models: [],
   lbIndex: 0,
   workflowTimer: null,
   resourceTimer: null,
@@ -49,6 +50,64 @@ function syncRefMode() {
       : mode === 'style'
         ? '风格重绘：直接重绘原图，速度快，但人物脸和特征可能改变。'
         : '构图参考保留原图人物与构图，最像原图；风格指令可能被原图压过去（旧行为）。';
+  }
+  updateModelSelection();
+}
+
+function bestModelForMode(mode) {
+  const installed = state.models.filter(m => m.installed);
+  let pool = installed;
+  if (mode === 'lineart' || mode === 'style') pool = installed.filter(m => m.img2img);
+  else if (mode === 'compose') pool = installed.filter(m => m.references > 0);
+  return pool.find(m => m.family === 'qwenimage') || pool.find(m => m.recommended) || pool[0] || null;
+}
+
+function updateModelSelection() {
+  const sel = $('modelSelect');
+  if (!sel || !state.models.length) return;
+  const mode = $('refMode').value;
+  const cur = state.models.find(m => m.id === sel.value);
+  const capable = cur && cur.installed && (
+    mode === 'none' || (mode === 'compose' ? cur.references > 0 : cur.img2img));
+  if (!capable) {
+    const best = bestModelForMode(mode);
+    if (best) sel.value = best.id;
+  }
+  const m = state.models.find(x => x.id === sel.value);
+  if (!m) return;
+  const bits = [];
+  bits.push(m.name);
+  if (m.img2img) bits.push('图生图');
+  if (m.references) bits.push('参考图×' + m.references);
+  if (m.steps) bits.push(m.steps + '步');
+  if (m.fits_vram === 'knapp') bits.push('显存偏紧');
+  $('modelHint').textContent = '当前模型：' + bits.join(' · ') +
+    '。模型清单实时来自 NVAI-open，后端会按垫图模式自动纠正能力不匹配的选项。';
+}
+
+async function loadModels(force = false) {
+  const hint = $('modelHint');
+  if (force) hint.textContent = '正在从 NVAI 刷新模型清单…';
+  try {
+    const d = await api('/api/models' + (force ? '?refresh=1' : ''));
+    if (d.error) throw new Error(d.error);
+    state.models = d.models || [];
+    const sel = $('modelSelect');
+    const prev = sel.value;
+    sel.innerHTML = state.models.map(m => {
+      const tags = [];
+      if (m.img2img) tags.push('图生图');
+      if (m.references) tags.push('参考图');
+      if (m.recommended) tags.push('推荐');
+      if (m.fits_vram === 'knapp') tags.push('显存紧');
+      return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)}${tags.length ? ' · ' + tags.join('/') : ''}</option>`;
+    }).join('');
+    if (prev && state.models.some(m => m.id === prev)) sel.value = prev;
+    else if (d.default_model && state.models.some(m => m.id === d.default_model)) sel.value = d.default_model;
+    updateModelSelection();
+    if (!force) hint.textContent = `已从 NVAI 读取 ${d.count} 个可用文生图模型，画幅将按所选模型的原生分辨率自动匹配。`;
+  } catch (e) {
+    hint.textContent = `读取模型失败：${e.message}。请确认 NVAI 已启动，或点「刷新模型」重试。`;
   }
 }
 
@@ -176,6 +235,7 @@ function bindEvents() {
   $('btnAnalyze').addEventListener('click', analyzeImage);
   $('btnMakeTheme').addEventListener('click', makeTheme);
   $('refMode').addEventListener('change', syncRefMode);
+  $('btnRefreshModels').addEventListener('click', () => loadModels(true));
   $('useReference').addEventListener('change', e => {
     if (!e.target.checked) $('refMode').value = 'none';
     syncRefMode();
@@ -489,6 +549,7 @@ async function generate() {
         use_llm: !$('templateMode').checked,
         ref_mode: $('refMode').value,
         denoise: parseFloat($('denoise').value),
+        model: $('modelSelect').value || undefined,
       })
     });
     if (d.error) throw new Error(d.error);
@@ -780,6 +841,7 @@ async function saveSettings() {
   const all = await api('/api/styles');
   state.styles = all.styles;
   bindEvents();
+  loadModels();
   await loadStyles();
   startWorkflowPolling();
   // 恢复最近一次成功结果（刷新页面后仍能预览；仅当当前没有进行中的任务）

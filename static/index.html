@@ -83,6 +83,11 @@
         <button id="btnMakeTheme" class="primary wide" type="button">✦ 结合画风生成主题</button>
       </div>
       <textarea id="themeInput" rows="3" placeholder="描述你想画的内容，例如：长发少女站在雨中的古老巷口，回眸，红色油纸伞"></textarea>
+      <div class="model-bar">
+        <label>出图模型<select id="modelSelect"><option value="">正在读取 NVAI 模型…</option></select></label>
+        <button id="btnRefreshModels" class="ghost" type="button">↻ 刷新模型</button>
+      </div>
+      <small id="modelHint">模型清单实时来自 NVAI-open；当前垫图模式会自动匹配支持图生图 / 参考图的已安装模型。</small>
       <div class="row">
         <label>画幅<select id="ratioSelect">
           <option value="1:1">1:1 方形</option><option value="3:4">3:4 竖版</option>

@@ -110,6 +110,100 @@ QWEN_RATIOS = {
     "2:3": (1056, 1584), "3:2": (1584, 1056), "16:9": (1664, 928), "9:16": (928, 1664),
 }
 
+# ---------------------------------------------------------------- NVAI 动态模型发现
+# NVAI-open 会更新模型清单，工作台不再写死模型 ID；每次请求最多缓存 45 秒。
+MODEL_CACHE: dict = {"at": 0.0, "models": []}
+
+
+def fetch_nvai_models(force: bool = False) -> list[dict]:
+    """从 NVAI /api/models 抓取当前已安装的文生图模型及其能力。"""
+    now = time.time()
+    if not force and MODEL_CACHE["models"] and now - MODEL_CACHE["at"] < 45:
+        return MODEL_CACHE["models"]
+    cfg = load_config()
+    base = cfg.get("nvae_base", NVAI_BASE).rstrip("/")
+    raw = http_json(base + "/api/models", timeout=25)
+    items = raw if isinstance(raw, list) else raw.get("models", [])
+    out: list[dict] = []
+    for m in items or []:
+        if not isinstance(m, dict) or m.get("kind") != "image":
+            continue
+        mid = str(m.get("id", ""))
+        if not mid or mid.startswith("lora-"):
+            continue
+        # 只列出真正已安装、可直接出图的模型（usable 对未下载模型也可能为 True）
+        if not m.get("installed") or m.get("workflow") in ("vae", "upscaler"):
+            continue
+        feat = m.get("features") or {}
+        out.append({
+            "id": mid,
+            "name": m.get("name") or mid,
+            "family": m.get("family") or "",
+            "installed": bool(m.get("installed")),
+            "usable": bool(m.get("usable", m.get("installed"))),
+            "recommended": bool(m.get("recommended")),
+            "fits_vram": m.get("fits_vram") or "",
+            "vram_gb": m.get("vram_gb"),
+            "commercial_ok": bool(m.get("commercial_ok")),
+            "steps": feat.get("steps"),
+            "cfg": feat.get("cfg"),
+            "img2img": bool(feat.get("img2img")),
+            "references": int(feat.get("references") or 0),
+            "negative_prompt": bool(feat.get("negative_prompt")),
+            "upsampler": bool(feat.get("upsampler")),
+            "sizes": [s for s in (feat.get("sizes") or []) if isinstance(s, dict) and s.get("w") and s.get("h")],
+        })
+
+    def rank(m: dict):
+        # 已安装 + 推荐优先；同为推荐时 qwen 系列优先（图生图锁结构更稳）
+        return (not m["installed"], not m["recommended"],
+                m["family"] != "qwenimage", m["id"])
+
+    out.sort(key=rank)
+    MODEL_CACHE.update(at=now, models=out)
+    return out
+
+
+def pick_model(cfg: dict, requested: str, ref_mode: str, models: list[dict]) -> dict:
+    """按垫图模式选择能力匹配的已安装模型；用户指定优先，否则自动选最优。"""
+    def preferred(pool: list[dict], prefer_id: str) -> dict:
+        for m in pool:
+            if prefer_id and m["id"] == prefer_id:
+                return m
+        for m in pool:
+            if m["family"] == "qwenimage":
+                return m
+        return pool[0]
+
+    if ref_mode in ("style", "lineart"):
+        pool = [m for m in models if m["installed"] and m["img2img"]]
+        if not pool:
+            raise RuntimeError("NVAI 当前没有已安装的图生图模型，无法做风格重绘/线稿保形")
+    elif ref_mode == "compose":
+        pool = [m for m in models if m["installed"] and m["references"] > 0]
+        if not pool:
+            raise RuntimeError("NVAI 当前没有支持参考图的已安装模型，无法做构图参考")
+    else:
+        pool = [m for m in models if m["installed"]]
+        if not pool:
+            raise RuntimeError("NVAI 当前没有已安装的文生图模型")
+    return preferred(pool, requested or cfg.get("default_model", ""))
+
+
+def pick_size(model: dict, ratio: str, body: dict) -> tuple[int, int]:
+    """优先使用模型元数据声明的原生分辨率，避免新模型在非原生尺寸掉细节。"""
+    if body.get("width") and body.get("height"):
+        return int(body["width"]), int(body["height"])
+    sizes = model.get("sizes") or []
+    if sizes:
+        tw, th = RATIOS.get(ratio, RATIOS["2:3"])
+        target = tw / th
+        best = min(sizes, key=lambda s: abs(s["w"] / s["h"] - target))
+        return int(best["w"]), int(best["h"])
+    table = QWEN_RATIOS if model.get("family") == "qwenimage" else RATIOS
+    return table.get(ratio, table["2:3"])
+
+
 # ---------------------------------------------------------------- 工作流状态机
 
 # (key, 显示名, 默认预估秒数)
@@ -300,7 +394,12 @@ def http_json(url: str, method: str = "GET", body: dict | None = None,
         data = json.dumps(body).encode("utf-8")
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    # 本机服务必须绕过系统代理，否则部分环境会返回 502 而不是真实接口响应
+    host = urlparse(url).hostname or ""
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+              if host in ("127.0.0.1", "localhost", "::1")
+              else urllib.request.build_opener())
+    with opener.open(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8")
     try:
         return json.loads(raw)
@@ -1362,6 +1461,18 @@ class Handler(BaseHTTPRequestHandler):
             h = {"nvae": nvai_alive(), "strata": strata_alive(),
                  "watchdog": bool(load_config().get("watchdog_enabled", True))}
             self._json(h)
+        elif path == "/api/models":
+            try:
+                cfg = load_config()
+                models = fetch_nvai_models(force=bool(q.get("refresh")))
+                self._json({
+                    "models": models,
+                    "default_model": cfg.get("default_model", ""),
+                    "count": len(models),
+                    "cached_at": MODEL_CACHE["at"],
+                })
+            except Exception as e:
+                self._json({"error": f"无法从 NVAI 获取模型列表：{e}", "models": []}, 502)
         elif path == "/api/job":
             self._json(JOBS.get(q.get("id", [None])[0], {"status": "unknown"}))
         elif path == "/api/jobs/recent":
@@ -1480,17 +1591,17 @@ class Handler(BaseHTTPRequestHandler):
                 ratio = body.get("ratio", cfg["default_ratio"])
                 ref_mode = body.get("ref_mode", "compose")
                 images = body.get("images", [])
-                # FLUX 3 不支持图生图（img2img=False），它的垫图是「复刻/编辑参考」，
-                # 风格指令很容易被原图压过去。风格重绘必须切到 Qwen Image 的图生图通道。
-                if ref_mode in ("style", "lineart") and images:
-                    model = "qwen-image-2512-int8"
-                elif ref_mode == "none":
+                if ref_mode == "none":
                     images = []
-                    model = body.get("model", cfg["default_model"])
-                else:
-                    model = body.get("model", cfg["default_model"])
-                sizes = QWEN_RATIOS if model.startswith("qwen-image-2512") else RATIOS
-                w, h = sizes.get(ratio, sizes["2:3"])
+                # 模型从 NVAI 实时清单中选择：用户指定优先，但必须匹配当前垫图模式的能力。
+                models = fetch_nvai_models(force=bool(body.get("refresh_models")))
+                chosen = pick_model(cfg, body.get("model", ""), ref_mode, models)
+                model = chosen["id"]
+                w, h = pick_size(chosen, ratio, body)
+                steps = None
+                if ref_mode == "lineart":
+                    # 线稿已锁结构，25 步足够且更稳（50 步在共卡机器上曾卡住）
+                    steps = min(25, int(chosen["steps"])) if chosen.get("steps") else 25
                 jid = uuid.uuid4().hex[:12]
                 JOBS[jid] = {"status": "queued", "stage": "queued", "progress": 0,
                              "updated": time.time()}
@@ -1516,8 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
                     "negative": body.get("negative", cfg.get("negative", "")),
                     "ref_mode": ref_mode,
                     "denoise": max(0.05, min(1.0, float(body.get("denoise", 0.72)))),
-                    # 线稿保形：结构已锁定，25 步足够且更稳（50 步在共卡机器上曾卡在 48/50）
-                    "steps": 25 if ref_mode == "lineart" else None,
+                    "steps": steps,
                 }
                 threading.Thread(target=run_nvai_job, args=(jid, cfg, payload),
                                  daemon=True).start()
