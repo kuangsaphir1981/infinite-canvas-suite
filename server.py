@@ -122,6 +122,11 @@ def fetch_nvai_models(force: bool = False) -> list[dict]:
         return MODEL_CACHE["models"]
     cfg = load_config()
     base = cfg.get("nvae_base", NVAI_BASE).rstrip("/")
+    # NVAI 偶尔会自行退出；抓模型前先确保服务在线，避免前端只看到空列表
+    if not nvai_alive():
+        ok, msg = start_nvai_if_needed()
+        if not ok:
+            raise RuntimeError(f"NVAI 服务未运行且自动启动失败：{msg}")
     raw = http_json(base + "/api/models", timeout=25)
     items = raw if isinstance(raw, list) else raw.get("models", [])
     out: list[dict] = []
