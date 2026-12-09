@@ -3,14 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>水墨工作台 · 可视化风格出图</title>
+<title>画图无限画布 · 可视化风格出图</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark">墨</span>
-    <div><h1>水墨工作台</h1><p>可视化选风格 · 本地大模型写 prompt · NVAI 出图</p></div>
+    <div><h1>画图无限画布</h1><p>可视化选风格 · 本地大模型写 prompt · NVAI 出图</p></div>
   </div>
   <div class="status" id="statusBar">
     <div class="view-switch" id="viewSwitch">
@@ -187,7 +187,8 @@
       <button id="cvAnchorBtn" title="把这张图定义为风格锚点：之后画布上任何就地生成都会自动把它作为绘画风格参考一起合成">✧ 风格锚点</button>
       <button id="cvPairBtn" title="合成组：选中 1 张后点击本按钮，再点另一张图即可完成 ⇄ 连线（也可 Shift 加选两张后直接配对）。配对后两张图之间出现 ⇄ 配对线，生成新图时两张一起参与合成；已配对再点一次解除">⇄ 合成组</button>
       <button id="cvSetRef" title="把选中图片设为本次生成的垫图">◈ 设为垫图</button>
-      <button id="cvMore" title="更多操作：裁剪 / 宫格切分 / 扩图 / 再次运行 / 复制 Prompt">⋯ 更多</button>
+      <button id="cvMerge" type="button" title="合并为新图：① Shift 点选或多选 2 张以上图片 ② 在画布上把它们拖摆成想要的拼贴布局（摆放位置=拼合位置）③ 点本按钮 → 按原生像素合成一张新 PNG。切分后已自动全选所有块，直接拖动摆位即可">▣ 合并为新图</button>
+      <button id="cvMore" title="更多操作：裁剪 / 切分（自由加线） / 扩图 / 再次运行 / 复制 Prompt">⋯ 更多</button>
       <button id="cvDown" title="下载选中图片">⬇ 下载</button>
       <button id="cvDup" title="复制（Ctrl+D）">⧉ 复制</button>
       <button id="cvDel" class="danger" title="删除（Delete）">✕ 删除</button>
@@ -196,7 +197,7 @@
     <!-- ⋯ 更多 弹出菜单（图片编辑族 + 生成元数据） -->
     <div class="cv-more-pop" id="cvMorePop" hidden>
       <button id="cvCrop" type="button" title="在图上拖拽选框，确认后裁出新图片节点">✂ 裁剪</button>
-      <button id="cvGrid" type="button" title="把图切成网格，每块自动落盘成独立图片节点（切割线可拖动微调）">▦ 宫格切分</button>
+      <button id="cvGrid" type="button" title="把图切成块，每块自动落盘成独立图片节点：宫格预设起手，＋竖线/＋横线自由细拆某一块，点线选中可删">▦ 切分（自由加线）</button>
       <button id="cvOut" type="button" title="向外拖拽图片边界，空白自动填白并开生成卡片续画（≤4K）">⛶ 扩图续画</button>
       <div class="cv-more-sep"></div>
       <button id="cvRerun" type="button" title="按这张图当初的 Prompt、画风、模式、强度原样再生成一次">↻ 再次运行</button>
@@ -209,7 +210,7 @@
     <!-- 图片编辑操作条（裁剪/宫格/扩图共用，学习 Infinite-Canvas 功能设计自研重实现） -->
     <div class="cv-editbar" id="cvEditBar" hidden></div>
 
-    <div class="cv-hint">滚轮缩放 · 拖拽平移 · Shift+拖拽框选 · 空格临时平移 · F 适配 · Delete 删除 · Ctrl+Z 撤销 · 拖入/粘贴图片直接上画布 · 点图片弹出生成卡片</div>
+    <div class="cv-hint">滚轮缩放 · 拖拽平移 · Shift+拖拽框选 · 空格临时平移 · F 适配 · Delete 删除 · Ctrl+Z 撤销 · 拖入/粘贴图片直接上画布 · 点图片弹出生成卡片 · 切分后自动全选块：拖摆位置再点「▣ 合并为新图」即拼成新图</div>
 
     <svg class="cv-links" id="cvLinks" width="10" height="10"></svg>
 

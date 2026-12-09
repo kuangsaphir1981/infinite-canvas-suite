@@ -955,6 +955,13 @@ function bindCanvasEvents() {
     $('cvSetRef').disabled = !oneImage;
     $('cvCompose').disabled = !oneImage;
     if (!oneImage) closeComposer();
+    // 合并为新图：选中 ≥2 张本机图片时启用
+    const mergeable = canvasSel.filter(n => n.kind === 'image' && n.path).length;
+    $('cvMerge').disabled = mergeable < 2;
+    $('cvMerge').title = mergeable >= 2
+      ? `已选 ${mergeable} 张：先把它们拖摆成想要的拼贴布局（摆放位置=拼合位置），再点本按钮合成一张新 PNG`
+      : '选中 2 张以上图片可合并为新图（切分出的块挑选后拼回）';
+    if (mergeable >= 2) $('cvGenHint').textContent = `▣ 已选 ${mergeable} 张图——拖动它们摆成想要的拼贴布局（摆放位置=拼合位置），然后点「▣ 合并为新图」合成一张新 PNG`;
     // 风格锚点按钮：单选图片可标记；已标记的显示「取消」态
     const anchorBtn = $('cvAnchorBtn');
     anchorBtn.disabled = !oneImage;
@@ -987,6 +994,14 @@ function bindCanvasEvents() {
   $('cvDel').addEventListener('click', () => window.InkCanvas && InkCanvas.deleteSelected());
   $('cvDup').addEventListener('click', () => window.InkCanvas && InkCanvas.duplicateSelected());
   $('cvDown').addEventListener('click', () => window.InkCanvas && InkCanvas.downloadSelected());
+  // ▣ 合并为新图：多张图（含切分块）按画布上的实际排布合成一张新 PNG
+  $('cvMerge').addEventListener('click', async () => {
+    if (!window.InkCanvas) return;
+    setGenHint('合并中：按画布排布以原生像素拼合…');
+    const r = await InkCanvas.mergeSelected();
+    if (r && r.error) setGenHint('合并失败：' + r.error);
+    else if (r && r.ok) setGenHint(`已合并 ${r.count} 张 → 新图「${(r.path || '').split(/[\\/]/).pop()}」（摆放位置=拼合位置，来源已连线，可撤销）`);
+  });
   $('cvCompose').addEventListener('click', () => {
     const n = canvasSel[0];
     if (n && n.kind === 'image') openComposer(n.id);

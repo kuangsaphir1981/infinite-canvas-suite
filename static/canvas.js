@@ -1,4 +1,4 @@
-/* 水墨工作台 · 无限画布
+/* 画图无限画布 · 无限画布
  * 相机与节点模型遵循三个参考仓库（Infinite-Canvas / infinite-canvas2 / infinite-canvas3）的共同原理：
  *   - 不用 canvas 2D / fabric / konva：节点是绝对定位 div，外层 wrapper 一个 CSS transform 搞定整个场景；
  *   - 坐标系：screen = world * k + pan，world = (screen - pan) / k；
@@ -576,15 +576,17 @@
     L.dataset.id = n.id;
     L.style.left = n.x + 'px'; L.style.top = n.y + 'px';
     L.style.width = n.w + 'px'; L.style.height = n.h + 'px';
+    const selCut = gridOp.selCut;
     const parts = [];
-    gridOp.cutX.forEach((f, i) => parts.push(`<i class="cv-grid-cut v" data-axis="x" data-i="${i}" style="left:${(f * 100).toFixed(3)}%"></i>`));
-    gridOp.cutY.forEach((f, i) => parts.push(`<i class="cv-grid-cut h" data-axis="y" data-i="${i}" style="top:${(f * 100).toFixed(3)}%"></i>`));
+    gridOp.cutX.forEach((f, i) => parts.push(`<i class="cv-grid-cut v${selCut && selCut.axis === 'x' && selCut.i === i ? ' sel' : ''}" data-axis="x" data-i="${i}" style="left:${(f * 100).toFixed(3)}%"></i>`));
+    gridOp.cutY.forEach((f, i) => parts.push(`<i class="cv-grid-cut h${selCut && selCut.axis === 'y' && selCut.i === i ? ' sel' : ''}" data-axis="y" data-i="${i}" style="top:${(f * 100).toFixed(3)}%"></i>`));
     const bb = bboxOfCellRects(gridOp);
     L.innerHTML = parts.join('') +
-      `<div class="cv-grid-count">${(bb.length)} 块 · 拖动金线微调 · ✓ 应用后每块自动落盘成独立图片</div>`;
+      `<div class="cv-grid-count">${(bb.length)} 块 · 拖金线微调 · ＋竖/＋横加线细拆 · 点线再「✕删线」 · ✓ 每块落盘成独立图片</div>`;
   }
   function cellRects(n, op) {
     // 由切割线分数位置算出各块（世界坐标），至少 12px 宽（世界）才算有效块
+    // 带 r/c 行号：自由切分跳块时，applyGrid 仍按真实行排布
     const xs = [0].concat(op.cutX, [1]), ys = [0].concat(op.cutY, [1]);
     const rects = [];
     for (let r = 0; r < ys.length - 1; r++)
@@ -592,7 +594,7 @@
         const x0 = n.x + xs[c] * n.w, x1 = n.x + xs[c + 1] * n.w;
         const y0 = n.y + ys[r] * n.h, y1 = n.y + ys[r + 1] * n.h;
         if (x1 - x0 < 12 || y1 - y0 < 12) continue;
-        rects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        rects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, r, c });
       }
     return rects;
   }
@@ -605,6 +607,31 @@
     gridOp.cols = cols; gridOp.rows = rows;
     gridOp.cutX = Array.from({ length: cols - 1 }, (_, i) => (i + 1) / cols);
     gridOp.cutY = Array.from({ length: rows - 1 }, (_, i) => (i + 1) / rows);
+    gridOp.selCut = null;
+    renderGridLayer();
+  }
+  // 自由切分：在空隙中央加一条切割线 / 删除选中的线（每向最多 12 根）
+  const CUT_MAX = 12;
+  function addCut(axis) {
+    if (!gridOp) return;
+    const arr = axis === 'x' ? gridOp.cutX : gridOp.cutY;
+    if (arr.length >= CUT_MAX) { flashEditError(axis === 'x' ? '竖向切割线最多 ' + CUT_MAX + ' 根' : '横向切割线最多 ' + CUT_MAX + ' 根'); return; }
+    const pts = [0].concat(arr, [1]);
+    let best = 0, bi = 0;
+    for (let i = 0; i < pts.length - 1; i++) { const g = pts[i + 1] - pts[i]; if (g > best) { best = g; bi = i; } }
+    const f = pts[bi] + best / 2;
+    arr.splice(bi, 0, f);
+    arr.sort((a, b) => a - b);
+    gridOp.selCut = { axis, i: arr.indexOf(f) };
+    renderGridLayer();
+  }
+  function removeSelCut() {
+    if (!gridOp) return;
+    const s = gridOp.selCut;
+    if (!s) { flashEditError('先点选一条金线（变粗即选中），再点「✕ 删线」'); return; }
+    const arr = s.axis === 'x' ? gridOp.cutX : gridOp.cutY;
+    arr.splice(s.i, 1);
+    gridOp.selCut = null;
     renderGridLayer();
   }
 
@@ -626,14 +653,17 @@
   function startGrid(id) {
     const n = byId(id); if (!n || n.kind !== 'image') return;
     closeEdit();
-    gridOp = { id, cols: 2, rows: 2, cutX: [0.5], cutY: [0.5] };
+    gridOp = { id, cols: 2, rows: 2, cutX: [0.5], cutY: [0.5], selCut: null };
     renderGridLayer();
-    editbar('▦ 宫格切分', [
+    editbar('▦ 切分：预设起手，再自由加线细拆某块', [
       { id: 'p2', label: '2×2', fn: () => setGridPreset(2, 2) },
       { id: 'p3', label: '3×3', fn: () => setGridPreset(3, 3) },
       { id: 'p4', label: '4×4', fn: () => setGridPreset(4, 4) },
       { id: 'p23', label: '2×3', fn: () => setGridPreset(2, 3) },
       { id: 'p32', label: '3×2', fn: () => setGridPreset(3, 2) },
+      { id: 'ax', label: '＋竖线', title: '在最宽的空隙中央加一条竖向切割线（想细拆哪块就落在哪块里）', fn: () => addCut('x') },
+      { id: 'ay', label: '＋横线', title: '在最高的空隙中央加一条横向切割线', fn: () => addCut('y') },
+      { id: 'rx', label: '✕删线', title: '删除当前选中的金线（点线选中，变粗发白即选中）', fn: () => removeSelCut() },
     ]);
   }
 
@@ -643,10 +673,14 @@
     if (gridOp) {
       const cut = e.target.closest('.cv-grid-cut');
       if (cut) {
-        editDrag = { kind: 'cut', axis: cut.dataset.axis, i: parseInt(cut.dataset.i), start: screenToWorld(e.clientX, e.clientY), op: gridOp };
+        const axis = cut.dataset.axis, i = parseInt(cut.dataset.i);
+        gridOp.selCut = { axis, i };   // 按下即选中该线；随后拖动=微调，不拖=只是选中（配「✕删线」）
+        editDrag = { kind: 'cut', axis, i, start: screenToWorld(e.clientX, e.clientY), op: gridOp };
+        renderGridLayer();
         return true;
       }
-      return false;   // 宫格层其余部分不拖
+      if (!e.target.closest('.cv-grid-cut') && gridOp.selCut) { gridOp.selCut = null; renderGridLayer(); }
+      return false;   // 宫格层其余部分不拖（点空白=取消选中线）
     }
     if (!edit) return false;
     const n = byId(edit.id); if (!n) return false;
@@ -826,10 +860,9 @@
     const s = scaleFor(n, im);
     const made = [];
     pushUndo();
-    // 新节点按宫格排布在原图右侧
+    // 新节点按宫格排布在原图右侧（按 cellRects 真实行号换行，自由切分跳块不乱）
     const gap = 36, ox = n.x + n.w + 70;
     let px = 0, py = 0, rowH = 0;
-    const cols = op.cols;
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
       const cv = document.createElement('canvas');
@@ -843,9 +876,11 @@
       const node = addImageNode({ path: d.path, label: d.name, x: ox + px, y: n.y + py, w: r.w, h: r.h });
       if (node) { node._from = [n.id]; made.push(node); }
       px += r.w + gap; rowH = Math.max(rowH, r.h);
-      if ((i + 1) % cols === 0) { px = 0; py += rowH + gap; rowH = 0; }
+      if (i + 1 >= rects.length || rects[i + 1].r !== r.r) { px = 0; py += rowH + gap; rowH = 0; }   // 按真实行号换行（自由切分跳行不乱）
     }
     drawLinks(); drawMinimap();
+    // 切完自动全选所有块：直接拖摆位置就能「▣ 合并为新图」，不用先悟出 Shift 多选
+    if (made.length) setSel(made.map(m => m.id));
     closeEdit();
   }
   function flashEditError(msg) {
@@ -855,6 +890,50 @@
     if (!tip) { tip = document.createElement('span'); tip.className = 'cv-edit-tip'; bar.appendChild(tip); }
     tip.textContent = '⚠ ' + msg;
     tip.classList.add('err');
+  }
+
+  /* ---------------- 合并为新图：多张图按画布上的实际排布合成一张新 PNG ----------------
+   * 场景：切分出的块（或多张图）→ 用户挑选若干、在画布上摆成想要的布局 → 点「▣ 合并为新图」。
+   * 按各图原生像素合成（长边 ≤4096），新节点 _from 记录全部来源（连线可见、可追溯）。 */
+  async function mergeSelected() {
+    const list = selectedNodes().filter(n => n.kind === 'image' && n.src && n.path);
+    if (list.length < 2) return { error: '请选中至少 2 张图片再合并（Shift 点选或框选）' };
+    const minX = Math.min(...list.map(n => n.x)), minY = Math.min(...list.map(n => n.y));
+    const maxX = Math.max(...list.map(n => n.x + n.w)), maxY = Math.max(...list.map(n => n.y + n.h));
+    let bw = maxX - minX, bh = maxY - minY;
+    if (bw < 8 || bh < 8) return { error: '选中图片的排布尺寸太小' };
+    // 原生像素倍率取各图最大：最大那张保原生分辨率，其余按画布相对位置摆放
+    let s = 1;
+    const imgs = [];
+    for (const n of list) {
+      let im;
+      try { im = await loadImageEl(n.src); }
+      catch (e) { return { error: '图片读取失败：' + (n.label || n.path) }; }
+      s = Math.max(s, scaleFor(n, im));
+      imgs.push({ n, im });
+    }
+    let W = Math.max(16, Math.round(bw * s)), H = Math.max(16, Math.round(bh * s));
+    const over = Math.max(W, H) / 4096;
+    if (over > 1) { W = Math.round(W / over); H = Math.round(H / over); }
+    const k = W / bw;   // 世界坐标 → 新画布像素的统一倍率
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    for (const { n, im } of imgs) {
+      ctx.drawImage(im, Math.round((n.x - minX) * k), Math.round((n.y - minY) * k),
+        Math.max(1, Math.round(n.w * k)), Math.max(1, Math.round(n.h * k)));
+    }
+    let d;
+    try { d = await uploadCanvas(cv, 'merge_' + list.length + 'in1.png'); }
+    catch (e) { return { error: '上传失败：' + e.message }; }
+    const made = addImageNode({ path: d.path, label: d.name, x: maxX + 70, y: minY, w: Math.max(200, bw), h: Math.max(200, bh) });
+    if (made) made._from = list.map(n => n.id).slice(0, 8);
+    // 合并后选中结果图（方便接着就地生成/下载），来源块取消选中
+    setSel(made ? [made.id] : []);
+    drawLinks(); drawMinimap(); saveSoon();
+    return { ok: true, id: made && made.id, path: d.path, count: list.length };
   }
 
   /* ---------------- 对齐吸附（repo3 canvas-alignment.ts） ---------------- */
@@ -1273,6 +1352,7 @@
     zoomIn: () => zoomAtCenter(1.25),
     zoomOut: () => zoomAtCenter(1 / 1.25),
     getSelected: selectedNodes,
+    selectNodes(ids) { setSel(Array.isArray(ids) ? ids : [ids]); },
     focusNode(id) {
       const n = byId(id); if (!n) return;
       const r = board.getBoundingClientRect();
@@ -1311,5 +1391,7 @@
     startCrop, startOutpaint, startGrid,
     cancelEdit: closeEdit,
     editActive: () => (edit ? edit.mode : (gridOp ? 'grid' : null)),
+    // 合并为新图：多选图片按画布排布合成一张新图（app.js 节点条按钮调用）
+    mergeSelected,
   };
 })();

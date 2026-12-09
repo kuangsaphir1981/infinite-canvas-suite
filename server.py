@@ -1,4 +1,4 @@
-"""水墨工作台 - 本地可视化出图应用（零第三方依赖，Python 3.10+）
+"""画图无限画布 - 本地可视化出图应用（零第三方依赖，Python 3.10+）
 
 架构：
   浏览器 UI  ->  本服务(:8765)  ->  Strata LLM(:8095, /v1/chat/completions) 生成 prompt
@@ -2144,7 +2144,7 @@ def main() -> None:
     threading.Thread(target=watchdog_loop, daemon=True).start()
 
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"水墨工作台 running at http://127.0.0.1:{PORT}")
+    print(f"画图无限画布 running at http://127.0.0.1:{PORT}")
     print("浏览器将自动打开；关闭此窗口即停止服务。")
     threading.Thread(target=lambda: (time.sleep(1), subprocess.run(
         ["cmd", "/c", "start", "", f"http://127.0.0.1:{PORT}"],

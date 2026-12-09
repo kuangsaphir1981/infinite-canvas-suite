@@ -3,18 +3,18 @@ chcp 65001 >nul
 cd /d "%~dp0"
 echo.
 echo   ============================================
-echo      水墨工作台 - 打包单文件 exe
+echo      画图无限画布 - 打包单文件 exe
 echo   ============================================
 echo.
 
 python -m pip install pyinstaller
 if errorlevel 1 goto :fail
 
-python -m PyInstaller --onefile --clean --noconfirm --console --name 水墨工作台 --collect-all PIL --add-data "static;static" --add-data "data;data" server.py
+python -m PyInstaller --onefile --clean --noconfirm --console --name 画图无限画布 --collect-all PIL --add-data "static;static" --add-data "data;data" server.py
 if errorlevel 1 goto :fail
 
 echo.
-echo   [完成] 输出文件：dist\水墨工作台.exe
+echo   [完成] 输出文件：dist\画图无限画布.exe
 echo   可直接双击运行，无需安装 Python。
 echo.
 pause
