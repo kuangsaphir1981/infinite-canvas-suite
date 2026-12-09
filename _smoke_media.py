@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""冒烟：多媒体无限画布（0.2 骨架）
+
+覆盖：
+1. 能力注册表 CAPABILITIES 完整（11 项、字段齐全、id 唯一、needs_input 仅输入型）
+2. 画布存取：保存/读回一致；nodes 非列表 400；>2000 节点 400
+3. 上传：multipart 解析成功、产物落 output/ 且 m_ 前缀、字节数一致、<100 字节拦截
+4. 任务层：未知能力 400；合法能力提交返回 job_id；轮询可拿 done 与 files
+5. 静态资源：/media 页面、/media/app.js、/media/style.css 200；目录穿越 404
+6. 前端接线：app.js 含 submit/proxy/video/audio/mesh/pollJob 分支
+7. 挂载隔离：server.py do_GET/do_POST 均转交 handle_media 且有 media module error 兜底
+"""
+import io
+import json
+import sys
+import tempfile
+import time
+import types
+import uuid
+from pathlib import Path
+from urllib.parse import urlparse, urlencode
+
+import server
+import media_api
+
+PASS = [0]
+FAIL = [0]
+
+
+def ok(cond, msg):
+    if not cond:
+        print("FAIL:", msg)
+        FAIL[0] += 1
+    else:
+        print("ok:", msg)
+        PASS[0] += 1
+
+
+class FakeHandler:
+    def __init__(self, headers=None):
+        self.headers = headers or {}
+        self.status = None
+        self.body = None
+        self.ctype = None
+
+    def _json(self, obj, code=200):
+        self.status = code
+        self.body = obj
+
+    def _send(self, code, data, ct):
+        self.status = code
+        self.body = data
+        self.ctype = ct
+
+    def _file(self, path, ct=None):
+        self.status = 200
+        self.body = Path(path).read_bytes()
+        self.ctype = ct
+
+
+ROOT = Path(__file__).resolve().parent
+TMP = tempfile.TemporaryDirectory()
+TMPROOT = Path(TMP.name)
+OUT = TMPROOT / "output"
+OUT.mkdir(parents=True, exist_ok=True)
+
+FAKE_SERVER = types.SimpleNamespace(
+    ROOT=str(TMPROOT),
+    OUTPUT=str(OUT),
+    BUNDLE=str(ROOT),
+    NVAI_BASE="http://127.0.0.1:8100",
+    nvai_alive=lambda: True,
+    load_config=lambda: {},
+    parse_upload=server.parse_upload,
+    sniff_ext=server.sniff_ext,
+)
+
+
+# ---------------------------------------------------------------- 1. 能力注册表
+EXPECTED = {"image", "img2img", "restore", "facefix", "textrestore", "video",
+            "img2video", "upscale_video", "speech", "audio", "mesh"}
+ids = [c["id"] for c in media_api.CAPABILITIES]
+ok(len(media_api.CAPABILITIES) == 11, "① 能力数 = 11")
+ok(set(ids) == EXPECTED, "① 能力 id 集合正确")
+ok(len(ids) == len(set(ids)), "① 能力 id 无重复")
+ok(all(c.get("name") and c.get("kind") and c.get("endpoint") and c.get("timeout") for c in media_api.CAPABILITIES), "① 每项字段齐全")
+ok(all(media_api._CAP.get(i) for i in ids), "① _CAP 索引覆盖全部能力")
+inputs = {c["id"] for c in media_api.CAPABILITIES if c.get("needs_input")}
+ok(inputs == {"img2img", "restore", "facefix", "textrestore", "img2video", "upscale_video", "mesh"}, "① needs_input 仅输入型能力")
+
+# ---------------------------------------------------------------- 2. 画布存取
+scene = {"v": 1, "viewport": {"x": 12, "y": 34, "scale": 1.5},
+         "nodes": [{"id": "n1", "kind": "image", "x": 10, "y": 20, "w": 260,
+                    "label": "测试", "path": "C:/tmp/x.png"}]}
+h = FakeHandler()
+media_api._save_canvas(h, json.dumps(scene).encode("utf-8"), FAKE_SERVER)
+ok(h.status == 200 and h.body.get("count") == 1, "② 画布保存成功 count=1")
+p = TMPROOT / "media-canvas.json"
+ok(p.exists(), "② media-canvas.json 已落盘")
+h2 = FakeHandler()
+media_api._get_canvas(h2, FAKE_SERVER)
+ok(h2.status == 200 and h2.body["nodes"][0]["id"] == "n1" and h2.body["viewport"]["scale"] == 1.5, "② 画布读回节点/视口一致")
+h3 = FakeHandler()
+media_api._save_canvas(h3, json.dumps({"nodes": "bad"}).encode("utf-8"), FAKE_SERVER)
+ok(h3.status == 400 and "nodes" in (h3.body or {}).get("error", ""), "② nodes 非列表 400")
+h4 = FakeHandler()
+media_api._save_canvas(h4, json.dumps({"nodes": [{}] * 2001}).encode("utf-8"), FAKE_SERVER)
+ok(h4.status == 400 and "2000" in (h4.body or {}).get("error", ""), "② >2000 节点 400")
+
+# ---------------------------------------------------------------- 3. 上传
+from PIL import Image  # noqa: E402
+
+buf = io.BytesIO()
+im = Image.new("RGB", (64, 64))
+im.putdata([(i * 7 % 256, i * 13 % 256, i * 29 % 256) for i in range(64 * 64)])
+im.save(buf, format="PNG")
+png = buf.getvalue()
+bnd = "----smoke" + uuid.uuid4().hex
+mp = (("--%s\r\n" % bnd).encode()
+      + b"Content-Disposition: form-data; name=\"file\"; filename=\"t.png\"\r\n"
+      + b"Content-Type: image/png\r\n\r\n" + png + b"\r\n"
+      + ("--%s--\r\n" % bnd).encode())
+hu = FakeHandler({"Content-Type": "multipart/form-data; boundary=%s" % bnd})
+media_api._upload(hu, mp, FAKE_SERVER)
+ok(hu.status == 200 and hu.body.get("bytes") == len(png), "③ multipart 上传字节数一致")
+mfile = Path(hu.body["path"])
+ok(mfile.exists() and mfile.name.startswith("m_") and mfile.parent == OUT, "③ 产物落 output 且 m_ 前缀")
+ok(mfile.read_bytes() == png, "③ 落盘内容与上传一致")
+small = png[:50]
+mp2 = (("--%s\r\n" % bnd).encode()
+       + b"Content-Disposition: form-data; name=\"file\"; filename=\"s.png\"\r\n"
+       + b"Content-Type: image/png\r\n\r\n" + small + b"\r\n"
+       + ("--%s--\r\n" % bnd).encode())
+hs = FakeHandler({"Content-Type": "multipart/form-data; boundary=%s" % bnd})
+media_api._upload(hs, mp2, FAKE_SERVER)
+ok(hs.status == 400 and "过小" in (hs.body or {}).get("error", ""), "③ <100 字节拦截")
+ha = FakeHandler()
+media_api._assets(ha, FAKE_SERVER)
+ok(ha.status == 200 and any(a["name"].startswith("m_") for a in ha.body["assets"]), "③ assets 列表含 m_ 产物")
+
+# ---------------------------------------------------------------- 4. 任务层
+hbad = FakeHandler()
+media_api._submit(hbad, json.dumps({"capability": "nope"}).encode("utf-8"), FAKE_SERVER)
+ok(hbad.status == 400 and "未知能力" in (hbad.body or {}).get("error", ""), "④ 未知能力 400")
+
+_orig_run = media_api._run_job
+
+
+def _fake_run(server_mod, jid, cap, payload):
+    j = media_api.MJOBS.get(jid)
+    if j:
+        j["status"] = "done"
+        j["stage"] = "done"
+        j["files"] = ["/tmp/fake_out.png"]
+
+
+media_api._run_job = _fake_run
+try:
+    hsub = FakeHandler()
+    media_api._submit(hsub, json.dumps({"capability": "restore", "params": {"prompt": "x"}, "inputs": []}).encode("utf-8"), FAKE_SERVER)
+    ok(hsub.status == 200 and hsub.body.get("job_id"), "④ 合法能力提交返回 job_id")
+    jid = hsub.body["job_id"]
+    time.sleep(0.2)
+    hj = FakeHandler()
+    media_api.handle_media(hj, urlparse("/api/media/job?" + urlencode({"id": jid})), is_post=False, server=FAKE_SERVER)
+    ok(hj.status == 200 and hj.body.get("status") == "done" and hj.body.get("files") == ["/tmp/fake_out.png"], "④ 轮询拿到 done + files")
+finally:
+    media_api._run_job = _orig_run
+
+# ---------------------------------------------------------------- 5. 静态资源
+hpage = FakeHandler()
+media_api.handle_media(hpage, urlparse("/media"), is_post=False, server=FAKE_SERVER)
+ok(hpage.status == 200 and b"<html" in hpage.body.lower(), "⑤ /media 页面 200")
+hjs = FakeHandler()
+media_api.handle_media(hjs, urlparse("/media/app.js"), is_post=False, server=FAKE_SERVER)
+ok(hjs.status == 200 and b"/api/media/submit" in hjs.body, "⑤ /media/app.js 200 且内容正确")
+hcss = FakeHandler()
+media_api.handle_media(hcss, urlparse("/media/style.css"), is_post=False, server=FAKE_SERVER)
+ok(hcss.status == 200 and hcss.body, "⑤ /media/style.css 200")
+htrav = FakeHandler()
+media_api.handle_media(htrav, urlparse("/media/../server.py"), is_post=False, server=FAKE_SERVER)
+ok(htrav.status == 404, "⑤ 目录穿越 404")
+
+# ---------------------------------------------------------------- 6. 前端接线
+appjs = (ROOT / "static_media" / "app.js").read_text(encoding="utf-8")
+for token in ("'/api/media/submit'", "'/api/media/proxy?url='", "kind === 'video'",
+              "kind === 'audio'", "kind === 'mesh'", "function pollJob", "function saveSoon"):
+    ok(token in appjs, "⑥ app.js 含 %s" % token)
+
+# ---------------------------------------------------------------- 7. 挂载隔离
+srv = (ROOT / "server.py").read_text(encoding="utf-8")
+ok(srv.count("handle_media") >= 2, "⑦ server.py 两处转交 handle_media")
+ok(srv.count("media module error") >= 2, "⑦ 两处均有 media module error 兜底")
+ok('path.startswith("/api/media")' in srv and '"/media"' in srv, "⑦ 转发前缀正确")
+
+TMP.cleanup()
+print("\n==== _smoke_media: %d passed, %d failed ====" % (PASS[0], FAIL[0]))
+sys.exit(1 if FAIL[0] else 0)

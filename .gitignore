@@ -9,6 +9,7 @@ output/
 config.json
 history.json
 canvas.json
+media-canvas.json
 request-log.jsonl
 _smoke_*.js
 node_modules/

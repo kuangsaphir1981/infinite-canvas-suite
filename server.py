@@ -1781,6 +1781,18 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         path = u.path
+        # 多媒体无限画布：/media 与 /api/media 交由独立模块处理（异常隔离，绝不影响画图通道）
+        if path == "/media" or path.startswith("/media/") or path.startswith("/api/media"):
+            try:
+                import sys as _sys
+                import media_api as _media
+                _media.handle_media(self, u, is_post=False, server=_sys.modules[__name__])
+            except Exception as _e:
+                try:
+                    self._json({"error": "media module error: %s" % _e}, 500)
+                except Exception:
+                    pass
+            return
         if path == "/":
             self._file(STATIC / "index.html", "text/html")
         elif path in ("/app.js", "/style.css", "/canvas.js"):
@@ -1903,6 +1915,19 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length) if length else b""
+
+        # 多媒体无限画布：/api/media 前缀转交独立模块（异常隔离）
+        if path.startswith("/api/media"):
+            try:
+                import sys as _sys
+                import media_api as _media
+                _media.handle_media(self, u, raw=raw, is_post=True, server=_sys.modules[__name__])
+            except Exception as _e:
+                try:
+                    self._json({"error": "media module error: %s" % _e}, 500)
+                except Exception:
+                    pass
+            return
 
         if path == "/api/config":
             try:

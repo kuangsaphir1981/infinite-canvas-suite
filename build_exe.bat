@@ -10,7 +10,7 @@ echo.
 python -m pip install pyinstaller
 if errorlevel 1 goto :fail
 
-python -m PyInstaller --onefile --clean --noconfirm --console --name 画图无限画布 --collect-all PIL --add-data "static;static" --add-data "data;data" server.py
+python -m PyInstaller --onefile --clean --noconfirm --console --name 画图无限画布 --collect-all PIL --add-data "static;static" --add-data "data;data" --add-data "static_media;static_media" --hidden-import media_api server.py
 if errorlevel 1 goto :fail
 
 echo.

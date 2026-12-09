@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>多媒体无限画布</title>
+<link rel="stylesheet" href="/media/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark">∞</span>
+    <div><h1>多媒体无限画布</h1><p>视频 · 音频 · 语音 · 3D · 修复 · 图像</p></div>
+  </div>
+  <div class="status">
+    <span class="dot" id="dotNvai"></span><span id="nvaiText">NVAI</span>
+    <span id="saveState" class="muted"></span>
+    <a class="btn ghost" href="/">← 画图无限画布</a>
+  </div>
+</header>
+<div class="toolbar" id="capBar"></div>
+<main class="stage" id="stage">
+  <div class="world" id="world"></div>
+  <div class="hud">
+    <button class="btn" id="btnZoomOut">−</button>
+    <span id="zoomLabel">100%</span>
+    <button class="btn" id="btnZoomIn">＋</button>
+    <button class="btn" id="btnFit">适应</button>
+  </div>
+</main>
+<div class="composer hidden" id="composer">
+  <div class="comp-head"><b id="compTitle">生成</b><button class="x" id="compClose">✕</button></div>
+  <div class="comp-body">
+    <textarea id="compPrompt" placeholder="描述你想要的内容…"></textarea>
+    <label class="file">参考图（可选）<input type="file" id="compFile" accept="image/*"></label>
+    <div class="comp-foot"><span id="compHint" class="muted"></span><button class="btn primary" id="compRun">生成</button></div>
+  </div>
+</div>
+<div class="toast hidden" id="toast"></div>
+<script src="/media/app.js"></script>
+</body>
+</html>
