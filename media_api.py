@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import subprocess
 import threading
 import time
 import uuid
@@ -22,6 +23,17 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 
+# 视频能力通用参数表单：前端按此动态渲染，留空则不下发（由 NVAI 用默认值）
+_VIDEO_FORM = [
+    {"key": "width", "label": "宽", "type": "number", "placeholder": "默认"},
+    {"key": "height", "label": "高", "type": "number", "placeholder": "默认"},
+    {"key": "frames", "label": "帧数", "type": "number", "placeholder": "默认"},
+    {"key": "fps", "label": "帧率", "type": "number", "placeholder": "默认"},
+    {"key": "quality", "label": "质量", "type": "number", "placeholder": "默认"},
+    {"key": "motion_speed", "label": "运动速度", "type": "number", "placeholder": "默认"},
+    {"key": "audio_prompt", "label": "音效描述", "type": "text", "placeholder": "可选"},
+]
+
 # 能力注册表：id -> 前端按钮；endpoint 为 NVAI 相对路径；kind 决定结果节点类型
 CAPABILITIES = [
     {"id": "image", "name": "文生图", "kind": "image", "endpoint": "/api/generate/image", "timeout": 300},
@@ -29,11 +41,12 @@ CAPABILITIES = [
     {"id": "restore", "name": "老图修复", "kind": "image", "endpoint": "/api/image/restore", "timeout": 300, "needs_input": True},
     {"id": "facefix", "name": "换脸修复", "kind": "image", "endpoint": "/api/generate/face-fix", "timeout": 300, "needs_input": True},
     {"id": "textrestore", "name": "产品文字修复", "kind": "image", "endpoint": "/api/generate/text-restore", "timeout": 300, "needs_input": True},
-    {"id": "video", "name": "文生视频", "kind": "video", "endpoint": "/api/generate/video", "timeout": 1200},
-    {"id": "img2video", "name": "图生视频", "kind": "video", "endpoint": "/api/generate/video", "timeout": 1200, "needs_input": True},
-    {"id": "upscale_video", "name": "视频放大", "kind": "video", "endpoint": "/api/video/upscale", "timeout": 1200, "needs_input": True},
-    {"id": "speech", "name": "语音合成", "kind": "audio", "endpoint": "/api/generate/speech", "timeout": 600},
-    {"id": "audio", "name": "文生音乐/音效", "kind": "audio", "endpoint": "/api/generate/audio", "timeout": 600},
+    {"id": "video", "name": "文生视频", "kind": "video", "endpoint": "/api/generate/video", "timeout": 1200, "form": _VIDEO_FORM},
+    {"id": "img2video", "name": "图生视频", "kind": "video", "endpoint": "/api/generate/video", "timeout": 1200, "needs_input": True, "end_image": True, "form": _VIDEO_FORM},
+    {"id": "upscale_video", "name": "视频放大", "kind": "video", "endpoint": "/api/video/upscale", "timeout": 1200, "needs_input": True, "accept": "video",
+     "form": [{"key": "detail", "label": "放大倍率", "type": "number", "placeholder": "默认 1.0"}]},
+    {"id": "speech", "name": "语音合成", "kind": "audio", "endpoint": "/api/generate/speech", "timeout": 600, "shared": True},
+    {"id": "audio", "name": "文生音乐/音效", "kind": "audio", "endpoint": "/api/generate/audio", "timeout": 600, "shared": True},
     {"id": "mesh", "name": "图生 3D", "kind": "mesh", "endpoint": "/api/generate/3d", "timeout": 1200, "needs_input": True},
 ]
 _CAP = {c["id"]: c for c in CAPABILITIES}
@@ -236,6 +249,8 @@ def handle_media(h, u, raw=None, is_post: bool = False, server=None) -> None:
             return h._json(MJOBS.get(jid, {"status": "unknown"}) if jid else {"status": "unknown"})
         if path == "/api/media/proxy":
             return _proxy(h, server, (q.get("url") or [""])[0])
+        if path == "/api/media/frame":
+            return _frame(h, server, q)
         if path == "/api/media/assets":
             return _assets(h, server)
         return h._json({"error": "not found"}, 404)
@@ -435,11 +450,54 @@ def _proxy(h, server, u: str) -> None:
         p = Path(u)
         if not p.exists():
             return h._json({"error": "not found"}, 404)
-        data = p.read_bytes()
         ct = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
-        return h._send(200, data, ct)
+        # 视频/音频走 Range 分块响应（可拖进度、不全量读入内存）；老 Handler 无该方法时退化为全量
+        if hasattr(h, "_send_range"):
+            return h._send_range(p, ct)
+        return h._send(200, p.read_bytes(), ct)
     except Exception as e:
         return h._json({"error": str(e)}, 502)
+
+
+def _ffmpeg_exe() -> str:
+    """优先系统 ffmpeg，其次 imageio_ffmpeg 内置版本。"""
+    import shutil
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return ""
+
+
+def _frame(h, server, q: dict) -> None:
+    """本地 ffmpeg 抽帧成 PNG 落 output/（NVAI 无独立抽帧接口）。"""
+    src = (q.get("path") or [""])[0]
+    if not src:
+        return h._json({"error": "缺少视频路径"}, 400)
+    p = Path(src)
+    if not p.exists():
+        return h._json({"error": "视频文件不存在"}, 404)
+    exe = _ffmpeg_exe()
+    if not exe:
+        return h._json({"error": "未找到 ffmpeg，无法抽帧"}, 500)
+    try:
+        t = max(0.0, float((q.get("t") or ["0"])[0]))
+    except (ValueError, TypeError):
+        t = 0.0
+    dst = Path(server.OUTPUT) / ("m_frame_" + uuid.uuid4().hex[:12] + ".png")
+    cmd = [exe, "-y", "-ss", str(t), "-i", str(p), "-frames:v", "1",
+           "-vf", "scale='min(1280,iw)':-2", str(dst)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=60)
+    except Exception as e:
+        return h._json({"error": "抽帧失败：" + str(e)}, 500)
+    if r.returncode != 0 or not dst.exists():
+        err = (r.stderr or b"").decode("utf-8", "ignore")[-300:]
+        return h._json({"error": "抽帧失败：" + (err or "未知错误")}, 500)
+    return h._json({"ok": True, "path": str(dst), "t": t, "bytes": dst.stat().st_size})
 
 
 def _assets(h, server) -> None:

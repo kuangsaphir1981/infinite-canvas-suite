@@ -12,6 +12,8 @@
 """
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -54,6 +56,11 @@ class FakeHandler:
 
     def _file(self, path, ct=None):
         self.status = 200
+        self.body = Path(path).read_bytes()
+        self.ctype = ct
+
+    def _send_range(self, path, ct=None):
+        self.status = 206 if (self.headers.get("Range") or "") else 200
         self.body = Path(path).read_bytes()
         self.ctype = ct
 
@@ -226,6 +233,88 @@ srv = (ROOT / "server.py").read_text(encoding="utf-8")
 ok(srv.count("handle_media") >= 2, "⑦ server.py 两处转交 handle_media")
 ok(srv.count("media module error") >= 2, "⑦ 两处均有 media module error 兜底")
 ok('path.startswith("/api/media")' in srv and '"/media"' in srv, "⑦ 转发前缀正确")
+
+# ---------------------------------------------------------------- 8. P2 视频
+vform = {f["key"] for f in media_api._CAP["video"]["form"]}
+ok({"width", "height", "frames", "fps", "quality", "motion_speed", "audio_prompt"} <= vform,
+   "⑧ 文生视频参数表单含 7 项")
+ok(media_api._CAP["img2video"].get("end_image") is True, "⑧ 图生视频标记首尾帧")
+ok(media_api._CAP["upscale_video"].get("accept") == "video", "⑧ 视频放大接受视频输入")
+ok(media_api._CAP["speech"].get("shared") and media_api._CAP["audio"].get("shared"), "⑧ 语音/音频共享节点形态")
+
+# 视频参数下发：所有表单字段进 payload，文生视频不带首帧
+b = bp("video", {"prompt": "海浪", "width": 640, "height": 384, "frames": 49,
+                 "fps": 12, "quality": 0.8, "motion_speed": 1.2, "audio_prompt": "海风"}, [])
+ok(all(b.get(k) == v for k, v in {"width": 640, "height": 384, "frames": 49, "fps": 12,
+                                  "quality": 0.8, "motion_speed": 1.2, "audio_prompt": "海风"}.items())
+   and "image_asset_id" not in b, "⑧ 文生视频参数全下发且无首帧")
+ok(_raises(lambda: bp("img2video", {"prompt": "x"}, [])), "⑧ 图生视频缺首帧报错")
+b = bp("img2video", {"prompt": "x"}, ["A1", "A2"])
+ok(b.get("image_asset_id") == "A1" and b.get("end_image_asset_id") == "A2", "⑧ 图生视频双图→首/尾帧")
+
+# Range 代理：本地产物走 _send_range（可拖进度），服务端含 206 响应实现
+hprox = FakeHandler()
+media_api._proxy(hprox, FAKE_SERVER, str(mfile))
+ok(hprox.status == 200 and hprox.body == png, "⑧ 本地产物代理走 Range 分块方法")
+ok("_send_range" in srv and "Content-Range" in srv and "bytes */" in srv, "⑧ server.py 含 206/416 Range 响应")
+
+# 直接调用真实 Handler._send_range（不起服务），验证 206/416 与分块字节精确
+class FakeRangeHandler:
+    def __init__(self, headers=None):
+        self.headers = headers or {}
+        self.wfile = io.BytesIO()
+        self.sent = []
+
+    def send_response(self, code):
+        self.sent.append(("code", code))
+
+    def send_header(self, k, v):
+        self.sent.append((k, v))
+
+    def end_headers(self):
+        pass
+
+    def _json(self, obj, code=200):
+        self.sent.append(("error", code, obj))
+
+rh = FakeRangeHandler({"Range": "bytes=4-9"})
+server.Handler._send_range(rh, mfile, "video/mp4")
+ok(("code", 206) in rh.sent, "⑧ Range 请求返回 206")
+ok(any(k == "Content-Range" and v == "bytes 4-9/%d" % mfile.stat().st_size
+       for k, v in rh.sent if isinstance(k, str)), "⑧ Content-Range 头精确")
+ok(rh.wfile.getvalue() == png[4:10], "⑧ 分块字节与原文件一致")
+rh2 = FakeRangeHandler({"Range": "bytes=999999-"})
+server.Handler._send_range(rh2, mfile, "video/mp4")
+ok(("code", 416) in rh2.sent, "⑧ 越界 Range 返回 416")
+rh3 = FakeRangeHandler({})
+server.Handler._send_range(rh3, mfile, "video/mp4")
+ok(("code", 200) in rh3.sent and rh3.wfile.getvalue() == png, "⑧ 无 Range 退化为 200 全量")
+
+# 抽帧路由 + 真实 ffmpeg 端到端（生成 2 秒测试视频→抽帧→落盘 m_frame_*.png）
+hframe_bad = FakeHandler()
+media_api.handle_media(hframe_bad, urlparse("/api/media/frame"), is_post=False, server=FAKE_SERVER)
+ok(hframe_bad.status == 400, "⑧ 抽帧缺 path 400")
+ffmpeg = shutil.which("ffmpeg")
+if ffmpeg:
+    test_vid = OUT / "smoke_clip.mp4"
+    rr = subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(test_vid)],
+                        capture_output=True, timeout=60)
+    ok(rr.returncode == 0 and test_vid.exists(), "⑧ ffmpeg 生成 2 秒测试视频")
+    hf = FakeHandler()
+    media_api.handle_media(hf, urlparse("/api/media/frame?" + urlencode({"path": str(test_vid), "t": "1"})),
+                           is_post=False, server=FAKE_SERVER)
+    ok(hf.status == 200 and hf.body.get("ok"), "⑧ 抽帧接口 200")
+    fp = Path(hf.body.get("path", "")) if hf.body.get("path") else Path("none")
+    ok(fp.exists() and fp.name.startswith("m_frame_") and fp.stat().st_size > 500, "⑧ 抽帧 PNG 落盘且非空")
+else:
+    ok(False, "⑧ 系统 ffmpeg 可用（抽帧前置条件）")
+
+# 前端接线：动态表单 + 抽帧按钮
+for token in ("compParams", "dataset.key", "frame-btn", "/api/media/frame", "currentTime"):
+    ok(token in appjs, "⑧ app.js 含 %s" % token)
+html = (ROOT / "static_media" / "index.html").read_text(encoding="utf-8")
+ok('id="compParams"' in html and 'id="compFileLabel"' in html, "⑧ index.html 含动态表单容器")
 
 TMP.cleanup()
 print("\n==== _smoke_media: %d passed, %d failed ====" % (PASS[0], FAIL[0]))

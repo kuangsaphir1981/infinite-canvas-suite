@@ -63,6 +63,20 @@
     body.className = 'node-body';
     if (n.kind === 'video') {
       var v = document.createElement('video'); v.src = src(n); v.controls = true; v.preload = 'metadata'; body.appendChild(v);
+      var fb = document.createElement('button');
+      fb.className = 'btn tiny frame-btn';
+      fb.textContent = '✂ 抽帧回画布';
+      fb.title = '从当前播放位置抽一帧，作为新图片节点放回画布';
+      fb.onclick = function (e) {
+        e.stopPropagation();
+        var t = v.currentTime || 0;
+        get('/api/media/frame?path=' + encodeURIComponent(n.path) + '&t=' + t).then(function (d) {
+          if (d.error) throw new Error(d.error);
+          addNode({ kind: 'image', path: d.path, label: '抽帧 ' + t.toFixed(1) + 's', x: n.x + (n.w || 260) + 30, y: n.y });
+          toast('已抽帧 → 新图片节点');
+        }).catch(function (e2) { toast('抽帧失败：' + e2.message, true); });
+      };
+      body.appendChild(fb);
     } else if (n.kind === 'audio') {
       var a = document.createElement('audio'); a.src = src(n); a.controls = true; body.appendChild(a);
     } else if (n.kind === 'mesh') {
@@ -184,7 +198,26 @@
     $('compTitle').textContent = c.name;
     $('compPrompt').value = '';
     $('compFile').value = '';
-    $('compHint').textContent = c.needs_input ? '需参考图：可上传，或先选中画布上的图片节点' : '';
+    $('compHint').textContent = c.accept === 'video' ? '需视频：可上传，或先选中画布上的视频节点'
+      : (c.end_image ? '首帧：上传第 1 张或选中 2 张图，第 2 张作尾帧'
+      : (c.needs_input ? '需参考图：可上传，或先选中画布上的图片节点' : ''));
+    // 按能力表动态渲染参数表单：以后加能力只改后端表，前端零改动
+    var box = $('compParams');
+    box.innerHTML = '';
+    (c.form || []).forEach(function (f) {
+      var lab = document.createElement('label');
+      if (f.type === 'text') lab.className = 'wide';
+      lab.textContent = f.label;
+      var inp = document.createElement('input');
+      inp.type = f.type === 'number' ? 'number' : 'text';
+      inp.placeholder = f.placeholder || '';
+      inp.dataset.key = f.key;
+      lab.appendChild(inp);
+      box.appendChild(lab);
+    });
+    $('compFile').accept = c.accept === 'video' ? 'video/*' : 'image/*';
+    $('compFileLabel').textContent = c.accept === 'video' ? '视频文件（可选）' : (c.needs_input ? '参考图（可选）' : '附加参考（可选）');
+    $('compPrompt').placeholder = c.shared ? '语音合成填要念的文本；音频填风格/音效描述…' : '描述你想要的内容…';
     $('composer').classList.remove('hidden');
     $('compPrompt').focus();
   }
@@ -212,7 +245,12 @@
           });
         }
         if (activeCap.needs_input && !inputs.length) throw new Error('请上传参考图或先选中一个图片节点');
-        var d = await post('/api/media/submit', { capability: activeCap.id, params: { prompt: $('compPrompt').value.trim() }, inputs: inputs });
+        var params = { prompt: $('compPrompt').value.trim() };
+        Array.prototype.forEach.call($('compParams').querySelectorAll('input[data-key]'), function (inp) {
+          if (inp.value === '') return;
+          params[inp.dataset.key] = inp.type === 'number' ? Number(inp.value) : inp.value;
+        });
+        var d = await post('/api/media/submit', { capability: activeCap.id, params: params, inputs: inputs });
         if (d.error) throw new Error(d.error);
         toast('任务已提交：' + d.job_id);
         $('composer').classList.add('hidden');

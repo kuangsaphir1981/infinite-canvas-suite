@@ -38,6 +38,13 @@ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;backgroun
 .comp-body{padding:12px 14px}
 .comp-body textarea{width:100%;height:70px;background:#15120d;border:1px solid #3a3226;border-radius:8px;color:#eae3d6;padding:9px;font-size:13px;resize:vertical}
 .comp-body .file{display:block;margin:10px 0;font-size:12px;color:#9c9182}
+.comp-params{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:9px}
+.comp-params:empty{display:none}
+.comp-params label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:#9c9182}
+.comp-params label.wide{grid-column:1 / -1}
+.comp-params input{width:100%;background:#15120d;border:1px solid #3a3226;border-radius:7px;color:#eae3d6;padding:6px 8px;font-size:12px}
 .comp-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+.btn.tiny{padding:4px 8px;font-size:11px}
+.frame-btn{margin:6px 8px 8px}
 .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#2a241c;border:1px solid #3a3226;color:#eae3d6;padding:9px 16px;border-radius:9px;font-size:13px;z-index:50}
 .toast.err{border-color:#a34a1a;color:#ffb38a}

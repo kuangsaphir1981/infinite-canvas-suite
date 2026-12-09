@@ -1777,6 +1777,53 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         self._send(200, path.read_bytes(), ctype)
 
+    def _send_range(self, path: Path, ctype: str | None = None) -> None:
+        """支持 HTTP Range 的分块文件响应（视频拖进度条的关键），无 Range 时退化为 200 全量。"""
+        if not path.exists():
+            self._json({"error": "not found"}, 404)
+            return
+        ctype = ctype or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype == "application/javascript":
+            ctype += "; charset=utf-8"
+        size = path.stat().st_size
+        start, end, code = 0, size - 1, 200
+        rng = (self.headers.get("Range") or "") if hasattr(self, "headers") else ""
+        if rng.startswith("bytes="):
+            try:
+                spec = rng[6:].split(",")[0].strip()
+                a, b = spec.split("-", 1)
+                if a:
+                    start = int(a)
+                if b:
+                    end = min(int(b), size - 1)
+                if start < 0 or start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                code = 206
+            except (ValueError, TypeError):
+                start, end, code = 0, size - 1, 200
+        length = end - start + 1
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if code == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(64 * 1024, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def do_GET(self) -> None:
         u = urlparse(self.path)
         q = parse_qs(u.query)
