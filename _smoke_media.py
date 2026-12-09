@@ -143,6 +143,40 @@ hbad = FakeHandler()
 media_api._submit(hbad, json.dumps({"capability": "nope"}).encode("utf-8"), FAKE_SERVER)
 ok(hbad.status == 400 and "未知能力" in (hbad.body or {}).get("error", ""), "④ 未知能力 400")
 
+
+def _raises(fn):
+    try:
+        fn()
+        return False
+    except Exception:
+        return True
+
+
+# 各能力字段名不同，逐条锁定真实 NVAI schema（不能统一硬塞 image_asset_id）
+bp = media_api._build_payload
+ok(bp("image", {"prompt": "a cat"}, []) == {"prompt": "a cat"}, "④ image → {prompt}")
+b = bp("img2img", {"prompt": "x"}, ["A1"])
+ok(b.get("image_asset_id") == "A1" and b.get("denoise") == 0.72, "④ img2img → image_asset_id+denoise")
+ok(_raises(lambda: bp("img2img", {"prompt": "x"}, [])), "④ img2img 缺图报错")
+b = bp("restore", {}, ["A1"])
+ok(b.get("image_asset_id") == "A1" and b.get("repair") is True and b.get("scale") == 2.0, "④ restore → image_asset_id")
+ok(_raises(lambda: bp("restore", {}, [])), "④ restore 缺图报错")
+b = bp("facefix", {}, ["A1", "A2"])
+ok(b.get("asset_id") == "A1" and b.get("reference_asset_id") == "A2", "④ facefix → asset_id+reference_asset_id")
+ok(_raises(lambda: bp("textrestore", {}, ["A1"])), "④ textrestore 缺参考图报错")
+b = bp("textrestore", {}, ["A1", "A2"])
+ok(b.get("asset_id") == "A1" and b.get("reference_asset_id") == "A2", "④ textrestore → 双图")
+b = bp("video", {"prompt": "clip", "frames": 49}, ["A1"])
+ok(b.get("prompt") == "clip" and b.get("image_asset_id") == "A1" and b.get("frames") == 49, "④ video → prompt+首帧")
+b = bp("upscale_video", {}, ["A1"])
+ok(b.get("asset_id") == "A1", "④ upscale_video → asset_id")
+ok(_raises(lambda: bp("speech", {}, [])), "④ speech 缺文本报错")
+ok(bp("speech", {"text": "你好"}, []).get("text") == "你好", "④ speech → text")
+b = bp("audio", {"prompt": "雨声"}, [])
+ok(b.get("prompt") == "雨声" and b.get("seconds") == 10.0, "④ audio → prompt+seconds")
+b = bp("mesh", {}, ["A1"])
+ok(b.get("image_asset_id") == "A1", "④ mesh → image_asset_id")
+
 _orig_run = media_api._run_job
 
 
@@ -157,7 +191,7 @@ def _fake_run(server_mod, jid, cap, payload):
 media_api._run_job = _fake_run
 try:
     hsub = FakeHandler()
-    media_api._submit(hsub, json.dumps({"capability": "restore", "params": {"prompt": "x"}, "inputs": []}).encode("utf-8"), FAKE_SERVER)
+    media_api._submit(hsub, json.dumps({"capability": "image", "params": {"prompt": "a cat"}, "inputs": []}).encode("utf-8"), FAKE_SERVER)
     ok(hsub.status == 200 and hsub.body.get("job_id"), "④ 合法能力提交返回 job_id")
     jid = hsub.body["job_id"]
     time.sleep(0.2)

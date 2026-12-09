@@ -63,6 +63,16 @@ def _nvai_base(server) -> str:
 
 # ---------------------------------------------------------------- HTTP 辅助
 
+def _open(url_or_req, timeout: float = 30):
+    """本机 NVAI 必须绕过系统代理，否则部分环境会返回 502（与 server.http_json 保持一致）。"""
+    from urllib.parse import urlparse as _up
+    u = url_or_req.full_url if hasattr(url_or_req, "full_url") else str(url_or_req)
+    host = (_up(u).hostname or "")
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+              if host in ("127.0.0.1", "localhost", "::1") else urllib.request.build_opener())
+    return opener.open(url_or_req, timeout=timeout)
+
+
 def _http_json(url: str, method: str = "GET", body=None, timeout: float = 30):
     data = None
     headers = {}
@@ -71,7 +81,7 @@ def _http_json(url: str, method: str = "GET", body=None, timeout: float = 30):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -96,7 +106,7 @@ def _nvai_upload_asset(base: str, file_path: str):
     req = urllib.request.Request(
         base + "/api/upload", data=body, method="POST",
         headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary})
-    with urllib.request.urlopen(req, timeout=180) as r:
+    with _open(req, timeout=180) as r:
         d = json.loads(r.read().decode("utf-8"))
     return d.get("asset_id") or d.get("assetId") or d.get("id")
 
@@ -105,7 +115,7 @@ def _download(server, base: str, u: str) -> str:
     """把结果地址抓到 output/（m_ 前缀）；支持 http、/files/、绝对/相对本地路径。"""
     if u.startswith("http") or u.startswith("/"):
         url = u if u.startswith("http") else base + u
-        with urllib.request.urlopen(url, timeout=180) as r:
+        with _open(url, timeout=180) as r:
             data = r.read()
             ct = r.headers.get("Content-Type") or ""
         ext = mimetypes.guess_extension((ct or "").split(";")[0]) or Path(u).suffix or ".bin"
@@ -133,6 +143,16 @@ def _collect_outputs(server, base: str, st: dict) -> list:
             for k in ("url", "path", "file", "file_path", "src", "name"):
                 if isinstance(v.get(k), str) and v[k]:
                     add(v[k])
+
+    # NVAI 完成后常只给 asset_ids：先换取真实 url（与画图链路一致），再统一下载
+    for aid in st.get("asset_ids") or []:
+        try:
+            a = _http_json(base + "/api/assets/" + str(aid), timeout=20)
+            u = a.get("url") or a.get("thumb_url") or a.get("path")
+            if u:
+                add(u)
+        except Exception:
+            continue
 
     for key in ("files", "outputs", "assets", "results", "result", "videos", "audios", "images"):
         v = st.get(key)
@@ -288,6 +308,95 @@ def _upload(h, raw, server) -> None:
         return h._json({"error": str(e)}, 400)
 
 
+def _build_payload(cap_id: str, params: dict, asset_ids: list) -> dict:
+    """按 NVAI 各接口真实字段适配请求体（各能力字段名不同，不能统一硬塞）。"""
+    p = dict(params or {})
+    prompt = (p.get("prompt") or "").strip()
+    first = asset_ids[0] if asset_ids else None
+
+    if cap_id == "image":
+        body = {"prompt": prompt}
+        for k in ("negative_prompt", "model_id", "width", "height", "steps", "cfg",
+                  "seed", "batch_size", "sampler", "scheduler"):
+            if k in p:
+                body[k] = p[k]
+        return body
+
+    if cap_id == "img2img":
+        if not first:
+            raise ValueError("图生图需要一张参考图")
+        body = {"prompt": prompt, "image_asset_id": first,
+                "denoise": p.get("denoise", 0.72)}
+        for k in ("negative_prompt", "model_id", "width", "height", "steps"):
+            if k in p:
+                body[k] = p[k]
+        return body
+
+    if cap_id == "restore":
+        if not first:
+            raise ValueError("老图修复需要一张输入图")
+        return {"image_asset_id": first,
+                "repair": p.get("repair", True),
+                "repair_mode": p.get("repair_mode", "auto"),
+                "colorize": p.get("colorize", False),
+                "sharpen": p.get("sharpen", False),
+                "scale": p.get("scale", 2.0),
+                "notes": p.get("notes", "")}
+
+    if cap_id == "facefix":
+        if not first:
+            raise ValueError("换脸修复需要一张输入图")
+        body = {"asset_id": first, "face_index": int(p.get("face_index", 0))}
+        if len(asset_ids) > 1:
+            body["reference_asset_id"] = asset_ids[1]
+        return body
+
+    if cap_id == "textrestore":
+        if len(asset_ids) < 2:
+            raise ValueError("产品文字修复需要「原图 + 参考图」两张")
+        return {"asset_id": first, "reference_asset_id": asset_ids[1],
+                "replace": p.get("replace", "label"),
+                "soften": p.get("soften", 1.0)}
+
+    if cap_id in ("video", "img2video"):
+        if cap_id == "img2video" and not first:
+            raise ValueError("图生视频需要一张起始图")
+        body = {"prompt": prompt}
+        if first:
+            body["image_asset_id"] = first
+        if len(asset_ids) > 1:
+            body["end_image_asset_id"] = asset_ids[1]
+        for k in ("width", "height", "frames", "fps", "audio_prompt",
+                  "audio_asset_id", "quality", "loop", "motion_speed"):
+            if k in p:
+                body[k] = p[k]
+        return body
+
+    if cap_id == "upscale_video":
+        if not first:
+            raise ValueError("视频放大需要一个视频输入")
+        return {"asset_id": first, "detail": p.get("detail", 1.0)}
+
+    if cap_id == "speech":
+        text = p.get("text") or prompt
+        if not text:
+            raise ValueError("语音合成需要文本")
+        return {"text": text, "voice": p.get("voice", ""),
+                "language": p.get("language", "auto")}
+
+    if cap_id == "audio":
+        return {"prompt": prompt, "lyrics": p.get("lyrics", ""),
+                "seconds": p.get("seconds", 10.0),
+                "language": p.get("language", "en")}
+
+    if cap_id == "mesh":
+        if not first:
+            raise ValueError("图生 3D 需要一张输入图")
+        return {"image_asset_id": first}
+
+    raise ValueError("不支持的能力：%s" % cap_id)
+
+
 def _submit(h, raw, server) -> None:
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -302,10 +411,7 @@ def _submit(h, raw, server) -> None:
             aid = _nvai_upload_asset(base, pth)
             if aid:
                 asset_ids.append(aid)
-        payload = dict(params)
-        if asset_ids:
-            payload.setdefault("reference_asset_ids", asset_ids)
-            payload.setdefault("image_asset_id", asset_ids[0])
+        payload = _build_payload(cap["id"], params, asset_ids)
         jid = uuid.uuid4().hex[:12]
         MJOBS[jid] = {"status": "queued", "stage": "queued", "progress": 0,
                       "capability": cap["id"], "kind": cap["kind"], "created": time.time()}
@@ -322,7 +428,7 @@ def _proxy(h, server, u: str) -> None:
     try:
         if u.startswith("http") or u.startswith("/"):
             url = u if u.startswith("http") else base + u
-            with urllib.request.urlopen(url, timeout=180) as r:
+            with _open(url, timeout=180) as r:
                 data = r.read()
                 ct = r.headers.get("Content-Type") or "application/octet-stream"
             return h._send(200, data, ct)
