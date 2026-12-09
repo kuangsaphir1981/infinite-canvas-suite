@@ -191,6 +191,17 @@ def pick_model(cfg: dict, requested: str, ref_mode: str, models: list[dict]) -> 
         pool = [m for m in models if m["installed"] and m["references"] > 0]
         if not pool:
             raise RuntimeError("NVAI 当前没有支持参考图的已安装模型，无法做构图参考")
+    elif ref_mode == "outpaint":
+        # 扩图续画：实测 FLUX 3 原生 outpaint 无缝且原图像素级保留；
+        # Qwen 走 mask 会在旧边界留下硬边，故仅限 FLUX 3（无则退回支持参考图的模型）。
+        pool = [m for m in models if m["installed"] and "flux3" in str(m.get("id", "")).lower()]
+        if not pool:
+            pool = [m for m in models if m["installed"] and m["references"] > 0]
+        if not pool:
+            raise RuntimeError("NVAI 当前没有支持扩图的已安装模型（需要 FLUX 3）")
+        for m in pool:
+            if "flux3" in str(m.get("id", "")).lower():
+                return m
     else:
         pool = [m for m in models if m["installed"]]
         if not pool:
@@ -252,6 +263,33 @@ def enforce_structure_lock(prompt: str, ref_mode: str) -> str:
     return prompt.rstrip() + "\n\n" + STRUCTURE_LOCK_CLAUSE
 
 
+# 合成组「保垫图人物 + 套风格锚点画风」： FLUX 3 双参考编辑式指令。
+# 实测（2026-12-09，路飞线稿 + 水墨锚点）： FLUX 3 Klein 的 reference_asset_ids
+# 能同时理解「第一张保人 / 第二张只取画风」，配合 upsample_prompt=True 人物 100% 锁住。
+# 关键：必须明确禁止模型借用第二张图的人物，并保留 upsampler 做完整编辑描述。
+COMPOSE_STYLE_EDIT_CLAUSE = (
+    "[EDIT MODE — HIGHEST PRIORITY] Edit the FIRST image using the SECOND image as a STYLE-ONLY "
+    "reference. Keep the exact same character from the first image — identical face, facial "
+    "expression, hair silhouette and hairstyle, head tilt, pose, hand gestures, clothing and body "
+    "proportions. Do NOT change the identity, do NOT copy or substitute any character, face, hands "
+    "or figure from the second image. Apply to the first image ONLY the second image's rendering "
+    "style: its brushwork, ink texture, watercolor washes, palette, paper grain and splatter. "
+    "Preserve every line and feature of the first image's character. "
+    "[最高优先级·编辑模式] 以第一张图的人物为准，原形原貌绝对不变（五官、表情、发型轮廓、头部角度、"
+    "姿势、手势、服装、身体比例全部保留）。第二张图只提供画风（笔触、水墨肌理、配色、纸纹、泼墨），"
+    "严禁把第二张图的人物、脸、手或构图套到第一张图上。]"
+)
+
+
+def enforce_compose_style_edit(prompt: str, has_style_ref: bool) -> str:
+    """合成组（构图参考 + 风格锚点）时钉入 FLUX 3 编辑式指令，确保保人换风。"""
+    if not prompt or not has_style_ref:
+        return prompt
+    if "EDIT MODE" in prompt:
+        return prompt
+    return prompt.rstrip() + "\n\n" + COMPOSE_STYLE_EDIT_CLAUSE
+
+
 def safe_denoise(ref_mode: str, value, default: float = 0.72) -> float:
     """线稿/风格重绘强度过高会把脸和姿势改掉；这里做硬上限。"""
     try:
@@ -299,6 +337,9 @@ def build_request_snapshot(body: dict, images: list, chosen: dict,
         # 「再次运行」回放所需：额外参考图与前端备注（画风号/主题/来源），原样存档
         "extra_refs": body.get("extra_refs", []),
         "note": body.get("note") or {},
+        "compose_style_edit": bool(ref_mode == "compose" and body.get("extra_refs")),
+        # 原生扩图：[left, top, right, bottom] 四边扩展像素（FLUX 3 无缝续画）
+        "outpaint": body.get("outpaint") if ref_mode == "outpaint" else None,
     }
     append_snapshot_log(snap, "submitted")
     return snap
@@ -837,17 +878,36 @@ def _identity_anchor(identity: str, signature: list | str) -> str:
     )
 
 
-def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
+def build_llm_prompt(style: dict | None, theme: str, extra: str, ratio: str, cfg: dict,
                      ref_mode: str = "compose", identity: str = "",
                      signature: list | str | None = None) -> str:
-    traits = style["traits"].replace("避免", "avoid").replace("不要", "do not")
+    # style=None → 「∅ 无强制画风」：不注入任何 365 画风文字，
+    # 画风完全交给参考图（风格锚点/垫图）——避免文字画风与锚点参考图互相争主导。
+    if style:
+        traits = style["traits"].replace("避免", "avoid").replace("不要", "do not")
+        style_block = (
+            f"Art style to apply (HIGHEST PRIORITY): {style['generation_name']} "
+            f"(reference artist/style: {style['reference']}).\n"
+            f"Style traits (translate to vivid English): {traits}\n"
+        )
+    else:
+        style_block = (
+            "No fixed named art style is chosen. The visual style must come ENTIRELY from the "
+            "reference image(s): faithfully continue their brushwork, ink texture, palette, "
+            "line quality, shading and paper/material feel. Do NOT invent or import any other "
+            "art style, artist name or genre label.\n"
+        )
     if ref_mode == "lineart":
         ref_rule = (
             "The uploaded image is an EXACT black line-art guide generated from the original character. "
             "Follow its lines precisely for facial features, expression, hairstyle, pose, hand gesture, "
             "clothing folds and proportions. Do NOT redraw the face or change the character. "
-            "Color and texture this line art entirely in the target style; the style must dominate "
-            "at least 80% of the final image while the structure stays identical."
+            + ("Color and texture this line art entirely in the target style; the style must dominate "
+               "at least 80% of the final image while the structure stays identical."
+               if style else
+               "Color and texture this line art with a rendering that matches the other reference "
+               "image(s) if present; otherwise use a tasteful hand-crafted finish consistent with "
+               "the line quality. The structure stays identical.")
         )
     elif ref_mode == "style":
         ref_rule = (
@@ -856,6 +916,10 @@ def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
             "but DISCARD the original rendering: its colors, shading, brushwork, texture, background "
             "and any text or logo. The target style must dominate at least 80% of the final image. "
             "Do NOT say 'based on the attached image' and do NOT ask to keep the original composition."
+            if style else
+            "The uploaded image is ONLY a POSE and IDENTITY reference. Repaint it from scratch while "
+            "continuing the rendering style of the style reference image (the second image) if one "
+            "is provided; keep the character's identity, gesture and outfit."
         )
     elif ref_mode == "compose":
         ref_rule = (
@@ -868,10 +932,8 @@ def build_llm_prompt(style: dict, theme: str, extra: str, ratio: str, cfg: dict,
         "You are a professional image-generation prompt writer. Write ONE single English prompt "
         "for a local diffusion image model. Output ONLY the prompt text, no explanation, no quotes, "
         "no headings, no bullet points, no Chinese characters.\n\n"
-        f"Art style to apply (HIGHEST PRIORITY): {style['generation_name']} "
-        f"(reference artist/style: {style['reference']}).\n"
+        f"{style_block}"
         f"{_identity_anchor(identity, signature or [])}\n"
-        f"Style traits (translate to vivid English): {traits}\n"
         f"Subject / theme described by the user: {theme}\n"
         f"Canvas ratio: {ratio}\n"
         f"Extra requirements (MANDATORY, translate faithfully into English and put them near the START "
@@ -904,7 +966,7 @@ def generate_prompt_llm(cfg: dict, style: dict, theme: str, extra: str,
     return text, "llm"
 
 
-def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
+def generate_prompt_template(style: dict | None, theme: str, extra: str, ratio: str,
                              reference: bool, ref_mode: str = "compose",
                              identity: str = "", signature: list | str | None = None) -> tuple[str, str]:
     if ref_mode == "lineart":
@@ -912,6 +974,11 @@ def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
             "The uploaded image is an EXACT black line-art guide. Follow its lines precisely for "
             "face, expression, hair, pose, gesture, clothing and proportions. Do NOT redraw the "
             "face or change the character. Color and texture this line art entirely in this style."
+            if style else
+            "The uploaded image is an EXACT black line-art guide. Follow its lines precisely for "
+            "face, expression, hair, pose, gesture, clothing and proportions. Do NOT redraw the "
+            "face or change the character. Color and texture this line art matching the rendering "
+            "style of the other reference image(s); keep the structure identical."
         )
         redraw = ""
     elif ref_mode == "style":
@@ -919,6 +986,10 @@ def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
             "The uploaded image is ONLY a pose and identity reference. Completely repaint it from "
             "scratch in this style; discard its original colors, shading, brushwork, texture, "
             "background and text. The target style must dominate the final image."
+            if style else
+            "The uploaded image is ONLY a pose and identity reference. Repaint it from scratch, "
+            "continuing the rendering style of the style reference image (the second image): keep "
+            "the character's identity, gesture and outfit."
         )
         redraw = "Extract only the subject, gesture and outfit; redraw everything else from scratch."
     elif ref_mode == "compose":
@@ -929,11 +1000,22 @@ def generate_prompt_template(style: dict, theme: str, extra: str, ratio: str,
         redraw = ""
     else:
         ref, redraw = "", ""
-    parts = [
-        f"Style (HIGHEST PRIORITY): {style['generation_name']}.",
+    if style:
+        style_parts = [
+            f"Style (HIGHEST PRIORITY): {style['generation_name']}.",
+            f"Reference artist and style: {style['reference']}.",
+            f"Core style traits: {style['traits']}",
+        ]
+    else:
+        # 「∅ 无强制画风」：画风完全交给参考图，不注入 365 画风文字
+        style_parts = [
+            "No fixed named art style: match the visual style (brushwork, ink texture, palette, "
+            "line quality, paper feel) of the reference image(s) exactly; do NOT import any other "
+            "art style or artist name." if (reference or ref_mode != "none") else
+            "Use a natural hand-crafted illustration look that best serves the theme."
+        ]
+    parts = style_parts + [
         _identity_anchor(identity, signature or []).strip(),
-        f"Reference artist and style: {style['reference']}.",
-        f"Core style traits: {style['traits']}",
         f"Theme: {theme}",
         redraw, ref,
         f"Canvas ratio {ratio}.",
@@ -1258,19 +1340,32 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
 
         mark_step("submit", "running", "提交任务到 NVAI…")
         j["status"] = "submitting"
+        # 合成组编辑式（FLUX 3 + 风格锚点）：必须打开 upsampler，实测证明它把
+        # 「保第一张人物 / 只取第二张画风」扩写成完整编辑指令，是人物不漂移的关键。
+        # 普通出图仍关闭，避免共卡机器上 upsampler 长时间卡住。
+        is_compose_edit = (effective_mode == "compose" and bool(extra_ids)
+                           and str(payload.get("model", "")).startswith("flux3"))
+        is_outpaint = (effective_mode == "outpaint" and bool(asset_ids))
         gen = {
             "prompt": payload["prompt"],
             "model_id": payload["model"],
             "width": payload["width"],
             "height": payload["height"],
             "batch_size": payload["batch"],
-            # FLUX 3 的 prompt upsampler 在共卡机器上会长时间卡住；
-            # 本地 LLM 已写好完整 prompt，无需二次扩写。
-            "upsample_prompt": False,
+            # 合成组编辑式与原生扩图都靠 upsampler 把编辑指令扩写完整（实测保人/无缝的关键）
+            "upsample_prompt": True if (is_compose_edit or is_outpaint) else False,
         }
         if payload.get("steps"):
             gen["steps"] = int(payload["steps"])
-        if effective_mode == "style" and asset_ids:
+        if is_outpaint:
+            # NVAI 原生 outpaint：原图作底图 + 四边扩展像素，服务端只在新增边延续画面，
+            # 原图像素级保留。实测（2026-12-09）FLUX 3 无缝、无白边残留。
+            gen["image_asset_id"] = asset_ids[0]
+            ext = payload.get("outpaint") or [128, 128, 128, 128]
+            gen["outpaint"] = [max(0, min(1024, int(v))) for v in ext[:4]]
+            # outpaint 尺寸由 NVAI 按 原图+四边 自动算，忽略 pick_size 的文生图尺寸
+            gen.pop("width", None); gen.pop("height", None)
+        elif effective_mode == "style" and asset_ids:
             # Qwen Image 图生图：denoise 决定对原图的重绘强度，风格指令才能真正生效。
             gen["image_asset_id"] = asset_ids[0]
             gen["denoise"] = safe_denoise(effective_mode, payload.get("denoise", 0.72))
@@ -1288,6 +1383,7 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
                 "width": gen.get("width"), "height": gen.get("height"),
                 "image_asset_id": gen.get("image_asset_id"),
                 "reference_asset_ids": gen.get("reference_asset_ids"),
+                "outpaint": gen.get("outpaint"),
                 "denoise": gen.get("denoise"), "steps": gen.get("steps"),
             }
             append_snapshot_log(snap, "final")
@@ -1859,7 +1955,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
                 cfg = load_config()
                 styles = {s["number"]: s for s in load_styles()}
-                style = styles[body["style"]]
+                snum = (body.get("style") or "").strip()
+                style = styles.get(snum) if snum else None
+                if snum and not style:
+                    raise ValueError(f"未知画风编号: {snum}")
                 pid = uuid.uuid4().hex[:12]
                 PROMPT_JOBS[pid] = {"status": "running", "updated": time.time(),
                                     "prompt": "", "source": ""}
@@ -1895,7 +1994,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt_ref_mode = body.get("prompt_ref_mode")
                 if prompt_ref_mode and prompt_ref_mode != ref_mode:
                     names = {"lineart": "线稿保形", "style": "风格重绘",
-                             "compose": "构图参考", "none": "不传图"}
+                             "compose": "构图参考", "outpaint": "扩图续画", "none": "不传图"}
                     self._json({"error": (
                         f"当前 Prompt 是按「{names.get(prompt_ref_mode, prompt_ref_mode)}」生成的，"
                         f"与本次垫图模式「{names.get(ref_mode, ref_mode)}」不匹配。"
@@ -1904,6 +2003,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 # 即使前端 prompt 被 LLM 改写或手工编辑过，线稿保形也要以结构锁为最高优先级。
                 body["prompt"] = enforce_structure_lock(body.get("prompt", ""), ref_mode)
+                # 合成组（构图参考 + 风格锚点）：钉入 FLUX 3 编辑式「保人换风」指令。
+                style_refs = [p for p in body.get("extra_refs", []) if p]
+                if ref_mode == "compose" and style_refs:
+                    body["prompt"] = enforce_compose_style_edit(body["prompt"], True)
                 images = body.get("images", [])
                 if ref_mode == "none":
                     images = []
@@ -1946,6 +2049,8 @@ class Handler(BaseHTTPRequestHandler):
                     "ref_mode": ref_mode,
                     "denoise": safe_denoise(ref_mode, body.get("denoise", 0.72)),
                     "steps": steps,
+                    # 原生扩图四边像素量（仅 outpaint 模式用）
+                    "outpaint": body.get("outpaint") if ref_mode == "outpaint" else None,
                 }
                 threading.Thread(target=run_nvai_job, args=(jid, cfg, payload),
                                  daemon=True).start()

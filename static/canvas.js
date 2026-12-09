@@ -795,10 +795,22 @@
       try { d = await uploadCanvas(cv, 'outpaint_' + (n.label || 'image') + '.png'); }
       catch (e) { flashEditError('上传失败：' + e.message); return; }
       const made = addImageNode({ path: d.path, label: d.name, x: n.x + n.w + 60, y: n.y, w: Math.max(200, b.w), h: Math.max(200, b.h) });
-      if (made) made._from = [n.id];
+      // 扩图画布节点：持久标记 + 存原图与四边扩展像素量（供 NVAI 原生 outpaint 一次成型续画）
+      if (made) {
+        made._from = [n.id];
+        made._outpaint = true;
+        made._srcPath = n.path;              // 续画底图＝原图（非这张带白边的预览画布）
+        const ext = [
+          Math.max(0, Math.min(1024, Math.round(ox / scaleN))),   // left
+          Math.max(0, Math.min(1024, Math.round(oy / scaleN))),   // top
+          Math.max(0, Math.min(1024, Math.round((nw - ox - dw) / scaleN))),  // right
+          Math.max(0, Math.min(1024, Math.round((nh - oy - dh) / scaleN))),  // bottom
+        ];
+        made._ext = ext;
+      }
       drawLinks();
       closeEdit();
-      // 通知 app.js：扩图结果直接开 composer（低强度续画），老板不用再手动点
+      // 通知 app.js：扩图结果直接开 composer（NVAI 原生 outpaint 续画），老板不用再手动点
       window.dispatchEvent(new CustomEvent('ink:outpainted', { detail: { id: made && made.id, path: d.path, src: d.src, srcPath: n.path } }));
     }
   }
@@ -1095,6 +1107,9 @@
         from: Array.isArray(n._from) ? n._from : undefined,
         styleRef: n._styleRef || undefined,
         pair: Array.isArray(n._pair) && n._pair.length ? n._pair : undefined,
+        outpaint: n._outpaint || undefined,
+        ext: n._ext || undefined,
+        srcPath: n._srcPath || undefined,
         gen: n._gen || undefined,
       })),
     };
@@ -1120,6 +1135,9 @@
         _from: Array.isArray(n.from) ? n.from : undefined,
         _styleRef: !!n.styleRef,
         _pair: Array.isArray(n.pair) && n.pair.length ? n.pair : undefined,
+        _outpaint: !!n.outpaint,
+        _ext: n.ext || undefined,
+        _srcPath: n.srcPath || undefined,
         _gen: n.gen || undefined,
         status: n.status === 'running' ? 'stale' : (n.status || 'ok'),
       });

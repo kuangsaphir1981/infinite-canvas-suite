@@ -330,6 +330,8 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
   display: flex; flex-direction: column; gap: 2px; min-width: 210px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px;
   box-shadow: 0 8px 24px rgba(38,36,31,.18); }
+/* hidden 属性必须盖过 display:flex，否则菜单会在选中节点时误显示（点「⋯ 更多」才该出现） */
+.cv-more-pop[hidden] { display: none; }
 .cv-more-pop button { border: 0; background: transparent; color: var(--text); text-align: left;
   border-radius: 7px; padding: 7px 10px; font-size: 12.5px; cursor: pointer; }
 .cv-more-pop button:hover { background: rgba(24,95,165,.08); }
@@ -414,6 +416,15 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
 .cv-comp-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .cv-comp-head button { border: none; background: transparent; color: var(--muted); font-size: 14px; padding: 2px 6px; border-radius: 6px; }
 .cv-comp-head button:hover { background: var(--accent-soft); color: var(--ink); }
+/* 合成组保人换风徽条：一眼可见当前是否走了 FLUX 3 双参考编辑式 */
+.cv-comp-pairbar { display: flex; align-items: center; gap: 6px; font-size: 11px; margin-bottom: 8px;
+  padding: 5px 8px; border-radius: 8px; background: rgba(47,125,82,.12); color: #2f7d52; }
+.cv-comp-pairbar[hidden] { display: none; }
+.cv-comp-pairbar.warn { background: rgba(186,117,23,.12); color: #8a5508; }
+.cv-comp-pairbar .cpb-dot { width: 6px; height: 6px; border-radius: 50%; background: #2f7d52; flex: none; }
+.cv-comp-pairbar.warn .cpb-dot { background: #8a5508; }
+.cv-comp-pairbar #cvCompPairText { flex: 1; }
+.cv-comp-pairbar button { border: none; background: transparent; color: inherit; font-size: 11px; text-decoration: underline; padding: 0; }
 .cv-comp-ref { display: flex; gap: 8px; margin-bottom: 8px; min-height: 0; }
 .cv-comp-ref:empty { display: none; }
 .cv-comp-ref .cr-chip { position: relative; width: 64px; height: 80px; border-radius: 8px; overflow: hidden;
@@ -421,6 +432,9 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
 .cv-comp-ref .cr-chip.cr-style { border-color: #a34a1a; }
 .cv-comp-ref .cr-badge { position: absolute; left: 0; bottom: 0; right: 0; background: rgba(163,74,26,.92);
   color: #fff; font-size: 10px; text-align: center; padding: 2px 0; }
+.cv-comp-ref .cr-role { position: absolute; left: 0; bottom: 0; right: 0; background: rgba(56,116,89,.92);
+  color: #fff; font-size: 10px; text-align: center; padding: 2px 0; }
+.cv-comp-ref .cr-role.cr-role-style { background: rgba(163,74,26,.92); }
 .cv-comp-ref .cr-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cv-comp-ref .cr-x { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; line-height: 14px; text-align: center;
   border: none; border-radius: 50%; background: rgba(38,36,31,.72); color: #fff; font-size: 10px; padding: 0; }

@@ -220,9 +220,14 @@
         <button id="cvCompTpl" title="提示词模板库：水墨向分类模板，一键填入" type="button">❖ 模板</button>
         <button id="cvCompClose" title="关闭（Esc）" type="button">✕</button>
       </div>
+      <div class="cv-comp-pairbar" id="cvCompPairBar" hidden>
+        <span class="cpb-dot"></span>
+        <span id="cvCompPairText">合成组保人换风已生效</span>
+        <button id="cvCompPairFix" type="button" hidden>切回推荐</button>
+      </div>
       <div class="cv-comp-tpl" id="cvCompTplPanel" hidden></div>
       <div class="cv-comp-ref" id="cvCompRef"></div>
-      <textarea id="cvCompTheme" rows="3" placeholder="请输入你想要把这张图修改成什么（清空则纯文生图）"></textarea>
+      <textarea id="cvCompTheme" rows="3" placeholder="描述画面主题；合成组下自动保住垫图人物、只换画风（清空则纯文生图）"></textarea>
       <div class="cv-comp-status" id="cvCompStatus"></div>
       <div class="cv-comp-model">
         <select id="cvCompModel" title="出图模型（清单实时来自 NVAI，按当前垫图模式标注是否推荐）"></select>

@@ -648,14 +648,19 @@ async function generate() {
   if (inCanvas && state.uploadedPath && refMode !== 'none' && window.InkCanvas) {
     const refNode = InkCanvas.nodeByPath(state.uploadedPath);
     const partners = refNode ? InkCanvas.getPartnersOf(refNode.id) : [];
-    if (partners.length) {
-      extraRefs = partners.map(p => p.path).slice(0, 4);
+    // 合成组的第二张图（风格锚点）必须真正进 extra_refs，后端才会在 FLUX 3 双参考下
+    // 注入「保第一张人物 / 只取第二张画风」编辑式指令。这里的去重避免锚点图被传两次。
+    const seen = new Set([state.uploadedPath]);
+    const extra = [];
+    (partners || []).forEach(p => { if (p.path && !seen.has(p.path)) { seen.add(p.path); extra.push(p.path); } });
+    if (extra.length) {
+      extraRefs = extra.slice(0, 4);
       fromIds = [refNode.id].concat(partners.map(p => p.id)).slice(0, 6);
       if (refMode !== 'compose') {
         effMode = 'compose';
-        $('cvGenHint').textContent = '检测到合成组伙伴：本次自动改用「构图参考」，' + partners.length + ' 张伙伴图一起参与合成';
+        $('cvGenHint').textContent = '合成组生效：以垫图人物为准，' + extra.length + ' 张伙伴图只提供画风（FLUX 3 保人换风）';
       } else {
-        $('cvGenHint').textContent = '合成组生效：' + partners.length + ' 张伙伴图随垫图一起合成';
+        $('cvGenHint').textContent = '合成组生效：垫图保人 + ' + extra.length + ' 张伙伴图套画风';
       }
     }
   }
@@ -1013,6 +1018,7 @@ function bindCanvasEvents() {
         bits.push(modeLabel(g.snap.ref_mode) + ' · ' + (g.snap.model || '自动') + ' · ' + (g.snap.ratio || '?') + ' · 强度 ' + Number(g.snap.denoise).toFixed(2));
       }
       if (g.raw && g.raw.style) bits.push('画风 ' + g.raw.style);
+      else if (g.raw && g.raw.style === '') bits.push('画风 ∅跟随参考图');
       if (g.raw && g.raw.theme) bits.push('主题「' + g.raw.theme.slice(0, 24) + (g.raw.theme.length > 24 ? '…' : '') + '」');
       meta = '生成参数：' + (bits.join(' · ') || '（快照不完整）');
     }
@@ -1091,16 +1097,13 @@ function bindCanvasEvents() {
     }
   }
 
-  /* 扩图完成 → 自动为结果开 composer，低强度续画 */
+  /* 扩图完成 → 自动为结果开 composer（NVAI 原生 outpaint 续画）。
+   * openComposer 已识别节点的持久标记 _outpaint，自动设好：原图作底图、
+   * 四边扩展量、实测钉死的编辑式 prompt；这里不覆盖它的模式/refs 状态。 */
   window.addEventListener('ink:outpainted', (e) => {
     const d = e.detail || {};
     if (!d.id || !window.InkCanvas) return;
-    openComposer(d.id);
-    const dn = $('cvCompDenoise');
-    dn.value = '0.45'; $('cvCompDenoiseVal').textContent = '0.45';
-    if ($('cvCompMode').value === 'none') { $('cvCompMode').value = 'style'; syncCompMode(); }
-    $('cvCompTheme').value = '向白色空白区域自然延展画面：延续原有的构图、笔墨、留白与氛围，补全四周内容，接缝无痕';
-    setCompStatus('扩图完成：已填白并自动设低强度续画。可直接✦生成，或改主题/强度');
+    openComposer(d.id, { skipPair: true });
   });
   // 合成组按钮三态：引导中（picking）→ 高亮等待；已配对 → 「⇄ 已配对」；常规 → 「⇄ 合成组」。
   // 选中 1 张可用（进入引导），选中 2 张可用（直接配对/解除），其余禁用。
@@ -1186,6 +1189,12 @@ function bindCanvasEvents() {
   });
   $('cvCompGo').addEventListener('click', composerGenerate);
   $('cvCompMode').addEventListener('change', syncCompMode);
+  const pairFix = $('cvCompPairFix');
+  if (pairFix) pairFix.addEventListener('click', () => {
+    $('cvCompMode').value = 'compose';
+    syncCompMode();
+    setCompStatus('已切回合成组推荐：FLUX 3 双参考编辑式（保人换风）');
+  });
   $('cvCompModel').addEventListener('change', updateCompModelHint);
   $('cvCompModelRefresh').addEventListener('click', async () => {
     $('cvCompModelRefresh').disabled = true;
@@ -1230,31 +1239,73 @@ function bindCanvasEvents() {
 // refs: {nodeId?, path, src, label, style?}；style=来自画布「风格锚点」，参与合成但不动主垫图模式
 const comp = { anchorId: null, refs: [], job: null, promptJob: null };
 
-function openComposer(nodeId) {
+/* 扩图续画默认主题（老板精修文案）：openComposer 预填与 prompt 拼装共用这一个常量 */
+const COMP_OUTPAINT_THEME = '对当前图片进行自然外扩：识别四周的白色空白区域，只沿原画的构图、笔墨、留白与氛围向这些区域延展，'
+  + '使新增内容与原画自然衔接，不出现拼接痕迹、边框、裁切或突兀过渡；'
+  + '保持原图主体区域不被重绘、压缩或偏移，白色区域必须被真实填充为可继续观看的画面';
+
+function openComposer(nodeId, opt) {
+  opt = opt || {};
   const n = window.InkCanvas && InkCanvas.nodeById(nodeId);
   if (!n || n.kind !== 'image') return;
+  // 扩图续画场景必须跳过合成组识别：扩图节点（_outpaint 持久标记）若被误判成合成组，
+  // 会走 compose 软参考「保人换风」，把补白边主题覆盖掉、原图也不进底图 → 白边填不上。
+  // 关键：用节点自身的持久标记判断，而非仅靠调用方 opt.skipPair——否则关掉卡片重开就失效。
+  const isOutpaint = !!n._outpaint;
+  comp.skipPair = !!opt.skipPair || isOutpaint;
+  comp.outpaint = isOutpaint;
+  comp.outpaintExt = isOutpaint ? (n._ext || null) : null;
   comp.anchorId = nodeId;
-  comp.refs = (n.path && n.src) ? [{ nodeId: n.id, path: n.path, src: n.src, label: n.label || '' }] : [];
-  // 画布上的风格锚点自动并入本次合成（不含主图自身）
-  (window.InkCanvas && InkCanvas.getStyleAnchors() || []).forEach(a => {
-    if (a.id !== nodeId && comp.refs.length < 6) {
-      comp.refs.push({ nodeId: a.id, path: a.path, src: a.src, label: a.label, style: true });
-    }
-  });
-  // 主图的合成组伙伴自动并入（配过对 = 用户已声明「这两张要一起用」）
-  (window.InkCanvas && InkCanvas.getPartnersOf(nodeId) || []).forEach(p => {
-    if (p.id !== nodeId && !comp.refs.some(r => r.nodeId === p.id) && comp.refs.length < 6) {
-      comp.refs.push({ nodeId: p.id, path: p.path, src: p.src, label: p.label });
-    }
-  });
+  // 扩图画布：底图用「原图」而非白边预览图；NVAI 原生 outpaint 会从原图四边扩展续画
+  if (isOutpaint && n._srcPath) {
+    comp.refs = [{ nodeId: n.id, path: n._srcPath, src: n.src, label: n.label || '' }];
+  } else {
+    comp.refs = (n.path && n.src) ? [{ nodeId: n.id, path: n.path, src: n.src, label: n.label || '' }] : [];
+  }
+  // 扩图画布：只认这张图本身，绝不并入风格锚点/伙伴（并入即触发合成组误判）
+  if (!isOutpaint) {
+    // 画布上的风格锚点自动并入本次合成（不含主图自身）
+    (window.InkCanvas && InkCanvas.getStyleAnchors() || []).forEach(a => {
+      if (a.id !== nodeId && comp.refs.length < 6) {
+        comp.refs.push({ nodeId: a.id, path: a.path, src: a.src, label: a.label, style: true });
+      }
+    });
+    // 主图的合成组伙伴自动并入（配过对 = 用户已声明「这两张要一起用」）
+    (window.InkCanvas && InkCanvas.getPartnersOf(nodeId) || []).forEach(p => {
+      if (p.id !== nodeId && !comp.refs.some(r => r.nodeId === p.id) && comp.refs.length < 6) {
+        comp.refs.push({ nodeId: p.id, path: p.path, src: p.src, label: p.label });
+      }
+    });
+  }
   const card = $('cvComposer');
   card.hidden = false;
   InkCanvas.setComposerAnchor(nodeId);
   fillComposerSelects();
+  // 合成组：打开即自动切「构图参考」，让 FLUX 3 双参考编辑式（保人换风）直接生效
+  const isPair = compIsComposite();
+  if (isOutpaint) {
+    // 扩图续画：每次打开（含手动重开）都强制 img2img 低强度 + 补白主题，可靠复现
+    $('cvCompMode').value = 'style';
+    $('cvCompDenoise').value = '0.45';
+    $('cvCompTheme').value = COMP_OUTPAINT_THEME;
+    $('cvCompStyle').value = '';   // 续画不存在换画风：∅ 无强制画风
+  } else if (isPair) {
+    $('cvCompMode').value = 'compose';
+    // 合成组：锚点图就是画风来源，默认「∅ 无强制画风」——
+    // 365 画风库是文字指令注入，与锚点的参考图画风指令互相打架（锚点白设/画风混搭）
+    $('cvCompStyle').value = '';
+  }
   fillComposerModel();
   renderCompRefs();
   syncCompMode();
-  setCompStatus('');
+  if (isOutpaint) {
+    $('cvCompDenoiseVal').textContent = '0.45';
+    setCompStatus('扩图续画：FLUX 3 原生外扩——原图像素级保留，四边无缝延展（点开即已带好四边扩展量，直接生成）');
+  } else {
+    setCompStatus(isPair
+      ? '合成组已生效：以垫图人物为准，风格锚点只取画风（FLUX 3 双参考编辑式）'
+      : '');
+  }
   positionComposer();
   $('cvCompTheme').focus();
 }
@@ -1264,13 +1315,16 @@ function closeComposer() {
   const tp = $('cvCompTplPanel');
   if (tp) tp.hidden = true;   // 模板面板随卡片一起收起
   if (window.InkCanvas) InkCanvas.setComposerAnchor(null);
-  comp.anchorId = null; comp.refs = [];
+  comp.anchorId = null; comp.refs = []; comp.skipPair = false;
+  comp.outpaint = false; comp.outpaintExt = null;
 }
 
 function fillComposerSelects() {
   const styleSel = $('cvCompStyle');
-  if (styleSel.options.length !== state.styles.length && state.styles.length) {
-    styleSel.innerHTML = state.styles.map(s =>
+  // 首项「∅ 无强制画风」：画风完全交给参考图/锚点（合成组保人换风、扩图续画场景
+  // 锚点本身就是画风来源，再选 FA-365 会与之打架）
+  if (styleSel.options.length !== state.styles.length + 1 && state.styles.length) {
+    styleSel.innerHTML = '<option value="">∅ 无强制画风（跟随参考图）</option>' + state.styles.map(s =>
       `<option value="${escapeHtml(s.number)}">${escapeHtml(s.number)} · ${escapeHtml(s.generation_name)}</option>`).join('');
   }
   if (state.selected) styleSel.value = state.selected;
@@ -1288,12 +1342,16 @@ function fillComposerSelects() {
 
 function renderCompRefs() {
   const box = $('cvCompRef');
-  box.innerHTML = comp.refs.map((r, i) => `
-    <div class="cr-chip${r.style ? ' cr-style' : ''}" title="${escapeHtml((r.label || ''))}${r.style ? '（风格锚点：只借鉴画风）' : ''}">
+  box.innerHTML = comp.refs.map((r, i) => {
+    const role = r.style ? '风格·只取画风' : (i === 0 ? '主垫图·保人' : '合成组·参考');
+    const roleClass = r.style ? 'cr-role-style' : '';
+    return `
+    <div class="cr-chip${r.style ? ' cr-style' : ''}" title="${escapeHtml((r.label || ''))}（${escapeHtml(role)}）">
       <img src="${r.src}" alt="">
-      ${r.style ? '<span class="cr-badge">✧风格</span>' : ''}
+      <span class="cr-role ${roleClass}">${escapeHtml(role)}</span>
       <button class="cr-x" data-i="${i}" title="移除这张参考" type="button">✕</button>
-    </div>`).join('') +
+    </div>`;
+  }).join('') +
     `<button class="cr-add" id="cvCompAdd" title="添加本机图片作为额外参考" type="button">＋</button>`;
   box.querySelectorAll('.cr-x').forEach(b => b.addEventListener('click', () => {
     comp.refs.splice(parseInt(b.dataset.i), 1); renderCompRefs(); syncCompMode();
@@ -1419,6 +1477,31 @@ function renderTplPanel() {
   panel.querySelector('#ctpClose').addEventListener('click', () => { panel.hidden = true; positionComposer(); });
 }
 
+/* 当前 composer 是否处于「合成组保人换风」场景：
+ * 主图配过对（_pair）或参考里含风格锚点 → 走 FLUX 3 双参考编辑式。 */
+function compIsComposite() {
+  if (comp.skipPair) return false;
+  if (comp.refs.some(r => r.style)) return true;
+  const anchor = comp.anchorId && window.InkCanvas ? InkCanvas.nodeById(comp.anchorId) : null;
+  return !!(anchor && anchor._pair && anchor._pair.length && comp.refs.length >= 2);
+}
+/* 合成组徽条 + 强度建议：只反映状态，不强制改模式（用户手动切模式后徽条转警示）。 */
+function syncCompPair() {
+  const bar = $('cvCompPairBar'); if (!bar) return;
+  const isPair = compIsComposite();
+  const mode = $('cvCompMode').value;
+  const on = isPair && mode === 'compose';
+  bar.hidden = !isPair;
+  bar.classList.toggle('warn', isPair && !on);
+  $('cvCompPairText').textContent = on
+    ? '合成组保人换风已生效 · 垫图人物锁定，锚点只取画风'
+    : '合成组已就位 · 请切到「构图参考」启用保人换风';
+  $('cvCompPairFix').hidden = on;
+  if (on) {
+    const dn = $('cvCompDenoise');
+    if (parseFloat(dn.value) > 0.45) { dn.value = '0.45'; $('cvCompDenoiseVal').textContent = '0.45'; }
+  }
+}
 function syncCompMode() {
   const mode = $('cvCompMode').value;
   const box = $('cvCompDenoiseBox');
@@ -1427,6 +1510,7 @@ function syncCompMode() {
   if (mode === 'lineart' || mode === 'style') dn.max = '0.75'; else dn.max = '0.95';
   if (parseFloat(dn.value) > parseFloat(dn.max)) dn.value = dn.max;
   $('cvCompDenoiseVal').textContent = parseFloat(dn.value).toFixed(2);
+  syncCompPair();
   fillComposerModel();   // 模式变了，模型「是否推荐」标注随之重算
 }
 
@@ -1438,8 +1522,20 @@ function compModelCapable(m, mode) {
   if (mode === 'compose') return m.references > 0;
   return !!m.img2img;   // lineart / style
 }
+function compModelIsFlux3(m) {
+  return /flux[\s_-]?3/i.test(String(m.name || '') + ' ' + String(m.id || '') + ' ' + String(m.family || ''));
+}
+// 纯文生图模型（如 MOSS-Image SFT）：既不支持图生图也不支持参考图，只有「不传图」模式能用。
+function compModelTextOnly(m) {
+  return !m.img2img && !(m.references > 0);
+}
 function compModelBest(mode) {
   const pool = state.models.filter(m => m.installed && compModelCapable(m, mode));
+  // 合成组保人换风：实测 FLUX 3 双参考编辑式是唯一能锁住人物的路径，优先于「官方推荐」
+  if (mode === 'compose' && compIsComposite()) {
+    const flux = pool.find(m => compModelIsFlux3(m) && (m.references || 0) >= 2);
+    if (flux) return flux;
+  }
   return pool.find(m => m.recommended) || pool.find(m => m.family === 'qwenimage') || pool[0] || null;
 }
 function fillComposerModel() {
@@ -1452,19 +1548,21 @@ function fillComposerModel() {
     return;
   }
   const prev = sel.value;
+  const isPair = mode === 'compose' && compIsComposite();
+  const best = compModelBest(mode);
   sel.innerHTML = state.models.map(m => {
     const ok = compModelCapable(m, mode);
     const tags = [];
-    if (!ok) tags.push('✖ 当前模式不可用');
+    if (!ok) tags.push(compModelTextOnly(m) ? '✖ 仅不传图可用' : '✖ 当前模式不可用');
+    else if (isPair && best && m.id === best.id) tags.push('✔ 合成组首选');
     else tags.push(m.recommended ? '✔ 推荐' : '可用');
     if (m.references > 0) tags.push('参考图×' + m.references);
     if (m.img2img) tags.push('图生图');
     if (m.fits_vram === 'knapp') tags.push('显存紧');
     return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)}${tags.length ? ' · ' + tags.join('/') : ''}</option>`;
   }).join('');
-  // 保留用户已选（仍可用时），否则自动切到本模式最优
-  const keep = state.models.find(m => m.id === prev && m.installed && compModelCapable(m, mode));
-  const best = compModelBest(mode);
+  // 合成组强制走最优（FLUX 3），否则保留用户已选（仍可用时），再退到本模式最优
+  const keep = isPair ? null : state.models.find(m => m.id === prev && m.installed && compModelCapable(m, mode));
   sel.value = (keep || best || {}).id || '';
   updateCompModelHint();
 }
@@ -1476,8 +1574,11 @@ function updateCompModelHint() {
   if (!m) { el.textContent = ''; return; }
   const modeName = { lineart: '线稿保形', style: '风格重绘', compose: '构图参考', none: '不传图·纯文生图' }[mode] || mode;
   const bits = [m.name];
-  if (m.recommended) bits.push('NVAI 官方推荐');
+  const isPairBest = mode === 'compose' && compIsComposite() && compModelBest(mode) && compModelBest(mode).id === m.id;
+  if (isPairBest) bits.push('✔ 合成组首选：FLUX 3 双参考编辑式，保住垫图人物只换画风');
+  else if (m.recommended) bits.push('NVAI 官方推荐');
   if (compModelCapable(m, mode)) bits.push('✔ 适配当前模式（' + modeName + '）');
+  else if (compModelTextOnly(m)) bits.push('✖ 纯文生图模型：不支持垫图/参考图，仅在「不传图」模式可用；当前垫图模式会自动换模型');
   else bits.push('✖ 不适配当前模式：' + (mode === 'compose' ? '不支持参考图合成' : '不支持图生图') + '，生成时会自动换模型');
   if (m.img2img) bits.push('图生图');
   if (m.references > 0) bits.push('参考图最多×' + m.references);
@@ -1535,7 +1636,16 @@ async function composerGenerate() {
     if (!theme) return setCompStatus('纯文生图请先输入画面主题', true);
   }
   const styleNum = $('cvCompStyle').value;
-  if (!styleNum) return setCompStatus('请先选择画风', true);
+  const isOutpaintJob0 = !!comp.outpaint && !!comp.outpaintExt;
+  if (!styleNum) {
+    // 「∅ 无强制画风」合法的前提是画风有图像来源：锚点 / 垫图 / 扩图底图。
+    // 只有「不传图且无锚点」才真的缺画风来源，此时必须选一个 365 画风。
+    const styleFromRefs = (mode !== 'none' && refs.length) || styleAnchors.length || isOutpaintJob0;
+    if (!styleFromRefs) return setCompStatus('不传图且没有参考图时没有画风来源：请选一个画风，或先设风格锚点/垫图', true);
+  } else if (styleAnchors.length && mode === 'compose') {
+    // 锚点 + 365 画风双注入会互相争主导：提示但不阻止（用户可能就想混搭）
+    setCompStatus('提示：365 画风与锚点画风会同时注入、互相争主导——以锚点为准请改选「∅ 无强制画风」');
+  }
   const ratio = $('cvCompRatio').value;
   let batch = parseInt($('cvCompBatch').value);
   const denoise = parseFloat($('cvCompDenoise').value);
@@ -1561,6 +1671,12 @@ async function composerGenerate() {
   const anchorW = anchor ? anchor.w : 320;
 
   const subTheme = (t, i, total) => t.replace(/\[计数\]/g, String(i)).replace(/\[总数\]/g, String(total));
+  const isOutpaintJob = !!comp.outpaint && !!comp.outpaintExt;
+  const outpaintPrompt = 'Extend this image seamlessly beyond all four edges. Continue the exact same '
+    + 'brushwork, ink texture, color washes, paper grain and composition into the newly added border '
+    + 'areas. The original image in the center must remain pixel-for-pixel unchanged; paint ONLY the '
+    + 'newly added outer border so it flows continuously from the existing edges with no seams, no '
+    + 'frames and no white gaps. No text, no watermark.';
   const oneShot = async (themeThis, batchThis, roundLabel) => {
     const phNode = InkCanvas.addPlaceholder({
       w: pw, h: ph, label: roundLabel + ' · ' + modeLabel(mode),
@@ -1570,31 +1686,39 @@ async function composerGenerate() {
       meta: { theme: themeThis, style: styleNum, from: 'composer' },   // 再次运行原材料
     });
     try {
-      setCompStatus(useTemplate ? '模板生成 Prompt…' : '大模型撰写 Prompt…');
+      setCompStatus(isOutpaintJob ? 'AI 扩图续画中（原图保留 + 四边无缝延展）…' : (useTemplate ? '模板生成 Prompt…' : '大模型撰写 Prompt…'));
       updateComposerPh(phNode, '正在生成 Prompt…', 0.08);
       let prompt = null;
-      try {
-        prompt = await runComposerPrompt(useTemplate ? 'template' : 'llm', mode, refs.length > 0, themeThis);
-      } catch (e1) {
-        if (useTemplate) throw e1;
-        setCompStatus('大模型撰写失败（' + e1.message + '），自动改用模板 Prompt 继续', true);
-        updateComposerPh(phNode, 'Prompt 降级为模板，继续出图…', 0.12);
-        prompt = await runComposerPrompt('template', mode, refs.length > 0, themeThis);
+      if (isOutpaintJob) {
+        // 扩图：用实测钉死的编辑式 prompt，绝不让 LLM/画风模板改写成「保人换风」或纯文生图
+        prompt = outpaintPrompt + (themeThis && themeThis !== COMP_OUTPAINT_THEME
+          ? ' ' + themeThis : '');
+      } else {
+        try {
+          prompt = await runComposerPrompt(useTemplate ? 'template' : 'llm', mode, refs.length > 0, themeThis);
+        } catch (e1) {
+          if (useTemplate) throw e1;
+          setCompStatus('大模型撰写失败（' + e1.message + '），自动改用模板 Prompt 继续', true);
+          updateComposerPh(phNode, 'Prompt 降级为模板，继续出图…', 0.12);
+          prompt = await runComposerPrompt('template', mode, refs.length > 0, themeThis);
+        }
       }
       setCompStatus('出图中…结果会落在画布上');
       updateComposerPh(phNode, '正在出图…', 0.15);
+      const reqBody = {
+        prompt,
+        prompt_ref_mode: isOutpaintJob ? 'outpaint' : mode,
+        images: mode !== 'none' ? refs.map(r => r.path) : [],
+        extra_refs: mode !== 'none' ? refs.slice(1).map(r => r.path) : [],
+        ratio, batch: batchThis, use_llm: !useTemplate,
+        ref_mode: isOutpaintJob ? 'outpaint' : mode, denoise,
+        model: isOutpaintJob ? 'flux3-klein-nvfp4' : ($('cvCompModel').value || $('modelSelect').value || undefined),
+        note: { theme: themeThis, style: styleNum, from: 'composer', outpaint: isOutpaintJob },
+      };
+      if (isOutpaintJob) reqBody.outpaint = comp.outpaintExt;   // [left, top, right, bottom] 原生像素
       const g = await api('/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          prompt_ref_mode: mode,
-          images: mode !== 'none' ? refs.map(r => r.path) : [],
-          extra_refs: mode !== 'none' ? refs.slice(1).map(r => r.path) : [],
-          ratio, batch: batchThis, use_llm: !useTemplate,
-          ref_mode: mode, denoise,
-          model: $('cvCompModel').value || $('modelSelect').value || undefined,
-          note: { theme: themeThis, style: styleNum, from: 'composer' },
-        }),
+        body: JSON.stringify(reqBody),
       });
       if (g.error) throw new Error(g.error);
       comp.job = g.job_id;
