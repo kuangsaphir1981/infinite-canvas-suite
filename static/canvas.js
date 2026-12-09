@@ -26,6 +26,13 @@
   let spaceDown = false;
   let composerAnchor = null;    // 就地生成卡片锚定的节点 id（app.js 通过 setComposerAnchor 控制）
   let refMarkPath = null;       // 「当前垫图」徽标：app.js 上传/设为垫图时同步该路径
+  // 图片编辑模式（学习 Infinite-Canvas 的裁剪/宫格/扩图交互，自行重实现）：
+  //   edit = {mode:'crop'|'out', id, box:{x,y,w,h}}  世界坐标下的选框/扩框
+  //   gridOp = {id, cols, rows, cutX:[], cutY:[]}    宫格切割线（分数位置 0..1）
+  let edit = null;
+  let gridOp = null;
+  let editLayer = null;         // 编辑覆盖层（挂在 world 里，自动跟随相机）
+  let gridPopNode = null;       // 宫格预设弹窗锚定的节点 id（弹窗本体在 board 层）
 
   // 交互状态
   const active = new Map();     // pointerId -> {x,y}
@@ -43,6 +50,10 @@
   }
   function worldToScreen(wx, wy) {
     return { x: wx * vp.k + vp.x, y: wy * vp.k + vp.y };
+  }
+  // 画布视口坐标（board 内、未扣相机）→ world 内局部坐标（编辑覆盖层用，随相机走）
+  function boardToWorld(bx, by) {
+    return { x: (bx - vp.x) / vp.k, y: (by - vp.y) / vp.k };
   }
 
   /* ---------------- 相机 ---------------- */
@@ -211,6 +222,8 @@
   function rebuildAll() {
     for (const el of els.values()) el.remove();
     els.clear();
+    if (editLayer) { editLayer.remove(); editLayer = null; }   // 撤销/重绘时编辑层一并清掉
+    edit = null; gridOp = null; editDrag = null;
     for (const n of nodes) syncNode(n);
     updateSelectionUI();
     drawMinimap();
@@ -271,6 +284,7 @@
       label: opt.label || '正在出图…', status: 'running', percent: 0, stage: '排队中…',
     };
     if (Array.isArray(opt.from) && opt.from.length) node._from = opt.from.slice(0, 6);
+    if (opt.meta) node._rawMeta = opt.meta;   // 主题/画风：resolvePlaceholder 时转存进 _gen
     if (opt.x == null) {
       const p = spawnPoint(node.w, node.h); node.x = p.x; node.y = p.y;
     }
@@ -307,7 +321,7 @@
     syncNode(n);
   }
 
-  function resolvePlaceholder(jobId, files) {
+  function resolvePlaceholder(jobId, files, meta) {
     const n = findPlaceholder(jobId);
     const pos = n ? { x: n.x, y: n.y, h: n.h } : null;
     const links = (n && Array.isArray(n._from)) ? n._from : null;
@@ -322,6 +336,14 @@
     const pts = packRow(list, eachW, base.h || 400, base.x, base.y, gap);
     pushUndo();
     const made = [];
+    // 生成元数据（学习 Infinite-Canvas「再次运行/复制提示词」，自研重实现）：
+    // meta.snap = 后端实际参数快照；n._rawMeta = 占位时前端存的主题/画风
+    const rawMeta = (n && n._rawMeta) || (meta && meta.raw) || null;
+    const snap = meta && meta.snap;
+    const gen = (snap || rawMeta)
+      ? { snap: snap && { prompt: snap.prompt, images: snap.images, extra_refs: snap.extra_refs, ref_mode: snap.ref_mode, model: snap.model, ratio: snap.ratio, width: snap.width, height: snap.height, batch: snap.batch, denoise: snap.denoise, denoise_requested: snap.denoise_requested, use_llm: snap.use_llm, steps: snap.steps },
+          raw: rawMeta }
+      : null;
     list.forEach((p, i) => {
       const name = String(p).split(/[\\/]/).pop();
       const node = {
@@ -329,6 +351,7 @@
         h: base.h || 400, src: '/output/' + encodeURIComponent(name),
         path: String(p), label: name, status: 'ok',
       };
+      if (gen) node._gen = gen;
       nodes.push(node); syncNode(node); made.push(node);
     });
     if (links && made.length) made[0]._from = links;   // 成图继承占位的参考连线
@@ -364,7 +387,7 @@
 
   function updateSelectionUI() {
     const list = selectedNodes();
-    const detail = { count: list.length, nodes: list.map(n => ({ id: n.id, path: n.path, label: n.label, kind: n.kind, styleRef: !!n._styleRef, paired: partnersOf(n).length > 0, partners: partnersOf(n).slice() })) };
+    const detail = { count: list.length, nodes: list.map(n => ({ id: n.id, path: n.path, label: n.label, kind: n.kind, styleRef: !!n._styleRef, paired: partnersOf(n).length > 0, partners: partnersOf(n).slice(), hasGen: !!n._gen })) };
     // 同时向 window 与 document 派发：监听端两版浏览器/加载顺序都覆盖，杜绝事件丢达
     window.dispatchEvent(new CustomEvent('ink:selection', { detail }));
     document.dispatchEvent(new CustomEvent('ink:selection', { detail }));
@@ -457,6 +480,7 @@
     for (const id of set) { const el = els.get(id); if (el) el.remove(); els.delete(id); sel.delete(id); }
     if (composerAnchor && set.has(composerAnchor)) { composerAnchor = null; window.dispatchEvent(new CustomEvent('ink:camera')); }
     if (pairPick && set.has(pairPick)) cancelPairPick();
+    if ((edit && set.has(edit.id)) || (gridOp && set.has(gridOp.id))) closeEdit();
     // 清理已删节点残留在对端的合成组配对
     for (const n of nodes) {
       if (!Array.isArray(n._pair)) continue;
@@ -487,6 +511,338 @@
       a.href = n.src; a.download = (n.label || 'image').replace(/\.[^.]+$/, '') || 'image';
       document.body.appendChild(a); a.click(); a.remove();
     }
+  }
+
+  /* ---------------- 图片编辑族：裁剪 / 宫格切分 / 扩图 ----------------
+   * 学习 Infinite-Canvas（其 README 声明禁止复制代码商用）的交互设计后自研重实现：
+   *   裁剪 = 图上拖框 → ✓ 裁出新节点；宫格 = n×n 切割线（可拖微调）→ ✓ 每块落盘成节点；
+   *   扩图 = 向外拖框 → 空白填白合成新图（≤4K）→ 通知 app.js 开 composer 续画。
+   * 覆盖层 .cv-edit 挂在 world 内，随相机变换自动跟随；操作条在 board 层不吃缩放。 */
+  function ensureEditLayer() {
+    if (editLayer) return editLayer;
+    editLayer = document.createElement('div');
+    editLayer.className = 'cv-edit';
+    world.appendChild(editLayer);
+    return editLayer;
+  }
+  function closeEdit() {
+    if (editLayer) { editLayer.remove(); editLayer = null; }
+    edit = null; gridOp = null; editDrag = null; gridPopNode = null;
+    const bar = document.getElementById('cvEditBar');
+    if (bar) { bar.hidden = true; bar.innerHTML = ''; }
+    const pop = document.getElementById('cvGridPop');
+    if (pop) pop.hidden = true;
+  }
+  function editbar(modeLabel, extraButtons, onApply) {
+    const bar = document.getElementById('cvEditBar');
+    if (!bar) return;
+    bar.hidden = false;
+    bar.innerHTML = `<span>${modeLabel}</span>` +
+      (extraButtons || []).map(b => `<button type="button" data-eb="${b.id}" title="${b.title || ''}">${b.label}</button>`).join('') +
+      `<button type="button" data-eb="__apply" class="apply">✓ 应用</button>` +
+      `<button type="button" data-eb="__cancel" class="danger">✕ 取消</button>` +
+      '<span class="cv-edit-tip">Esc 取消</span>';
+    bar.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.eb;
+      if (k === '__cancel') { closeEdit(); return; }
+      if (k === '__apply') { applyEdit(); return; }
+      if (extraButtons) { const h = extraButtons.find(x => x.id === k); if (h) h.fn(); }
+    }));
+  }
+  function renderEditLayer() {
+    if (!edit) return;
+    const n = byId(edit.id);
+    if (!n) { closeEdit(); return; }
+    const L = ensureEditLayer();
+    L.className = 'cv-edit ' + edit.mode;
+    L.dataset.id = n.id;
+    L.style.left = n.x + 'px'; L.style.top = n.y + 'px';
+    L.style.width = n.w + 'px'; L.style.height = n.h + 'px';
+    const b = edit.box;   // 世界坐标绝对值
+    const rel = { x: b.x - n.x, y: b.y - n.y, w: b.w, h: b.h };
+    L.innerHTML = `
+      <div class="cv-edit-shade"></div>
+      <div class="cv-edit-box" style="left:${rel.x}px;top:${rel.y}px;width:${rel.w}px;height:${rel.h}px">
+        <i class="h nw"></i><i class="h ne"></i><i class="h sw"></i><i class="h se"></i>
+      </div>` +
+      (edit.mode === 'out' ? `<div class="cv-edit-nodebox"></div>` : '');
+  }
+  function renderGridLayer() {
+    if (!gridOp) return;
+    const n = byId(gridOp.id);
+    if (!n) { closeEdit(); return; }
+    const L = ensureEditLayer();
+    L.className = 'cv-edit grid';
+    L.dataset.id = n.id;
+    L.style.left = n.x + 'px'; L.style.top = n.y + 'px';
+    L.style.width = n.w + 'px'; L.style.height = n.h + 'px';
+    const parts = [];
+    gridOp.cutX.forEach((f, i) => parts.push(`<i class="cv-grid-cut v" data-axis="x" data-i="${i}" style="left:${(f * 100).toFixed(3)}%"></i>`));
+    gridOp.cutY.forEach((f, i) => parts.push(`<i class="cv-grid-cut h" data-axis="y" data-i="${i}" style="top:${(f * 100).toFixed(3)}%"></i>`));
+    const bb = bboxOfCellRects(gridOp);
+    L.innerHTML = parts.join('') +
+      `<div class="cv-grid-count">${(bb.length)} 块 · 拖动金线微调 · ✓ 应用后每块自动落盘成独立图片</div>`;
+  }
+  function cellRects(n, op) {
+    // 由切割线分数位置算出各块（世界坐标），至少 12px 宽（世界）才算有效块
+    const xs = [0].concat(op.cutX, [1]), ys = [0].concat(op.cutY, [1]);
+    const rects = [];
+    for (let r = 0; r < ys.length - 1; r++)
+      for (let c = 0; c < xs.length - 1; c++) {
+        const x0 = n.x + xs[c] * n.w, x1 = n.x + xs[c + 1] * n.w;
+        const y0 = n.y + ys[r] * n.h, y1 = n.y + ys[r + 1] * n.h;
+        if (x1 - x0 < 12 || y1 - y0 < 12) continue;
+        rects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      }
+    return rects;
+  }
+  const bboxOfCellRects = (op) => {
+    const n = byId(op.id); if (!n) return [];
+    return cellRects(n, op);
+  };
+  function setGridPreset(cols, rows) {
+    if (!gridOp) return;
+    gridOp.cols = cols; gridOp.rows = rows;
+    gridOp.cutX = Array.from({ length: cols - 1 }, (_, i) => (i + 1) / cols);
+    gridOp.cutY = Array.from({ length: rows - 1 }, (_, i) => (i + 1) / rows);
+    renderGridLayer();
+  }
+
+  function startCrop(id) {
+    const n = byId(id); if (!n || n.kind !== 'image') return;
+    closeEdit();
+    edit = { mode: 'crop', id, box: { x: n.x + n.w * 0.1, y: n.y + n.h * 0.1, w: n.w * 0.8, h: n.h * 0.8 } };
+    renderEditLayer();
+    editbar('✂ 裁剪：图内拖框或拖角调整', []);
+  }
+  function startOutpaint(id) {
+    const n = byId(id); if (!n || n.kind !== 'image') return;
+    closeEdit();
+    const pad = Math.max(40, n.w * 0.15);
+    edit = { mode: 'out', id, box: { x: n.x - pad, y: n.y - pad, w: n.w + pad * 2, h: n.h + pad * 2 } };
+    renderEditLayer();
+    editbar('⛶ 扩图：向外拖框，空白填白后续画（结果 ≤4096px）', []);
+  }
+  function startGrid(id) {
+    const n = byId(id); if (!n || n.kind !== 'image') return;
+    closeEdit();
+    gridOp = { id, cols: 2, rows: 2, cutX: [0.5], cutY: [0.5] };
+    renderGridLayer();
+    editbar('▦ 宫格切分', [
+      { id: 'p2', label: '2×2', fn: () => setGridPreset(2, 2) },
+      { id: 'p3', label: '3×3', fn: () => setGridPreset(3, 3) },
+      { id: 'p4', label: '4×4', fn: () => setGridPreset(4, 4) },
+      { id: 'p23', label: '2×3', fn: () => setGridPreset(2, 3) },
+      { id: 'p32', label: '3×2', fn: () => setGridPreset(3, 2) },
+    ]);
+  }
+
+  // 编辑层拖拽（pointerdown 里先于常规节点逻辑拦截）
+  let editDrag = null;
+  function editPointerDown(e) {
+    if (gridOp) {
+      const cut = e.target.closest('.cv-grid-cut');
+      if (cut) {
+        editDrag = { kind: 'cut', axis: cut.dataset.axis, i: parseInt(cut.dataset.i), start: screenToWorld(e.clientX, e.clientY), op: gridOp };
+        return true;
+      }
+      return false;   // 宫格层其余部分不拖
+    }
+    if (!edit) return false;
+    const n = byId(edit.id); if (!n) return false;
+    const handle = e.target.closest('.cv-edit-box .h');
+    if (handle) {
+      const cls = ['nw', 'ne', 'sw', 'se'].find(c => handle.classList.contains(c));
+      editDrag = { kind: 'move-box', h: cls, orig: { ...edit.box }, start: screenToWorld(e.clientX, e.clientY) };
+      return true;
+    }
+    if (e.target.closest('.cv-edit-box')) {
+      editDrag = { kind: 'move-all', orig: { ...edit.box }, start: screenToWorld(e.clientX, e.clientY) };
+      return true;
+    }
+    // 层内空白：重新画框（仅裁剪）/ 扩图也允许拖新框
+    const p = screenToWorld(e.clientX, e.clientY);
+    editDrag = { kind: 'draw', start: p, cur: p };
+    return true;
+  }
+  function editPointerMove(e) {
+    if (!editDrag) return;
+    const p = screenToWorld(e.clientX, e.clientY);
+    if (editDrag.kind === 'cut') {
+      const n = byId(editDrag.op.id); if (!n) return;
+      const frac = editDrag.axis === 'x' ? (p.x - n.x) / n.w : (p.y - n.y) / n.h;
+      const arr = editDrag.axis === 'x' ? editDrag.op.cutX : editDrag.op.cutY;
+      const lo = editDrag.i > 0 ? arr[editDrag.i - 1] + 0.02 : 0.02;
+      const hi = editDrag.i < arr.length - 1 ? arr[editDrag.i + 1] - 0.02 : 0.98;
+      arr[editDrag.i] = clamp(frac, lo, hi);
+      renderGridLayer();
+      return;
+    }
+    const b = edit.box; if (!b) return;
+    if (editDrag.kind === 'draw') {
+      editDrag.cur = p;
+      const x0 = Math.min(editDrag.start.x, p.x), x1 = Math.max(editDrag.start.x, p.x);
+      const y0 = Math.min(editDrag.start.y, p.y), y1 = Math.max(editDrag.start.y, p.y);
+      if (edit.mode === 'crop') {
+        const n = byId(edit.id);
+        const cx0 = clamp(x0, n.x, n.x + n.w), cx1 = clamp(x1, n.x, n.x + n.w);
+        const cy0 = clamp(y0, n.y, n.y + n.h), cy1 = clamp(y1, n.y, n.y + n.h);
+        b.x = cx0; b.y = cy0; b.w = Math.max(20, cx1 - cx0); b.h = Math.max(20, cy1 - cy0);
+      } else {
+        b.x = x0; b.y = y0; b.w = Math.max(20, x1 - x0); b.h = Math.max(20, y1 - y0);
+      }
+    } else if (editDrag.kind === 'move-all') {
+      const dx = p.x - editDrag.start.x, dy = p.y - editDrag.start.y;
+      const n = byId(edit.id);
+      let nx = editDrag.orig.x + dx, ny = editDrag.orig.y + dy;
+      if (edit.mode === 'crop') {   // 框不能出图
+        nx = clamp(nx, n.x, n.x + n.w - b.w);
+        ny = clamp(ny, n.y, n.y + n.h - b.h);
+      }
+      b.x = nx; b.y = ny;
+    } else if (editDrag.kind === 'move-box') {
+      const dx = p.x - editDrag.start.x, dy = p.y - editDrag.start.y;
+      const o = editDrag.orig, n = byId(edit.id);
+      let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
+      if (editDrag.h.includes('w')) x0 = o.x + dx;
+      if (editDrag.h.includes('e')) x1 = o.x + o.w + dx;
+      if (editDrag.h.includes('n')) y0 = o.y + dy;
+      if (editDrag.h.includes('s')) y1 = o.y + o.h + dy;
+      if (edit.mode === 'crop') {
+        x0 = clamp(x0, n.x, n.x + n.w); x1 = clamp(x1, n.x, n.x + n.w);
+        y0 = clamp(y0, n.y, n.y + n.h); y1 = clamp(y1, n.y, n.y + n.h);
+      }
+      b.x = Math.min(x0, x1); b.y = Math.min(y0, y1);
+      b.w = Math.max(20, Math.abs(x1 - x0)); b.h = Math.max(20, Math.abs(y1 - y0));
+    }
+    renderEditLayer();
+  }
+  function editPointerUp() { editDrag = null; }
+
+  /* 应用：canvas 裁/合成 → 上传落盘 → 新节点 */
+  function loadImageEl(src) {
+    return new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('图片读取失败（本机文件还在吗？）'));
+      im.src = src;
+    });
+  }
+  function canvasToForm(cv, name) {
+    return new Promise((resolve, reject) => {
+      cv.toBlob(b => {
+        if (!b) { reject(new Error('图片导出失败')); return; }
+        const fd = new FormData();
+        fd.append('file', new File([b], name, { type: 'image/png' }));
+        resolve(fd);
+      }, 'image/png');
+    });
+  }
+  async function uploadCanvas(cv, name) {
+    const fd = await canvasToForm(cv, name);
+    const r = await fetch('/api/upload', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    return d;
+  }
+  function scaleFor(n, src) {
+    // 世界 w → 原生像素的倍率（出图节点一般 1:x≈1.x，裁剪按原生像素保清）
+    const nat = src.naturalWidth || n.w;
+    return nat / n.w;
+  }
+  async function applyEdit() {
+    if (gridOp) return applyGrid();
+    if (!edit) return;
+    const n = byId(edit.id);
+    if (!n || !n.src) { closeEdit(); return; }
+    let im;
+    try { im = await loadImageEl(n.src); }
+    catch (e) { flashEditError(e.message); return; }
+    const s = scaleFor(n, im);
+    if (edit.mode === 'crop') {
+      const b = edit.box;
+      const sx = Math.max(0, Math.round((b.x - n.x) * s)), sy = Math.max(0, Math.round((b.y - n.y) * s));
+      const sw = Math.max(16, Math.round(b.w * s)), sh = Math.max(16, Math.round(b.h * s));
+      const cv = document.createElement('canvas');
+      cv.width = Math.min(sw, 4096); cv.height = Math.min(sh, 4096);
+      cv.getContext('2d').drawImage(im, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+      let d;
+      try { d = await uploadCanvas(cv, 'crop_' + (n.label || 'image') + '.png'); }
+      catch (e) { flashEditError('上传失败：' + e.message); return; }
+      const made = addImageNode({ path: d.path, label: d.name, x: n.x + n.w + 60, y: n.y, w: Math.max(160, b.w), h: Math.max(160, b.h) });
+      if (made) made._from = [n.id];   // 记住来源，连线可见
+      drawLinks();
+      closeEdit();
+    } else {
+      // 扩图：按原生像素合成，长边 ≤4096（学习 Infinite-Canvas 的 ≤4K + 空白填白做法）
+      const b = edit.box;
+      let nw = Math.max(16, Math.round(b.w * s)), nh = Math.max(16, Math.round(b.h * s));
+      const over = Math.max(nw, nh) / 4096;
+      if (over > 1) { nw = Math.round(nw / over); nh = Math.round(nh / over); }
+      // scaleN：初始原生像素 → 限边后的统一缩放；原图在新画布上的位置与尺寸据此换算
+      const scaleN = nw / (b.w * s);
+      const ox = Math.round((n.x - b.x) * s * scaleN);
+      const oy = Math.round((n.y - b.y) * s * scaleN);
+      const dw = Math.round(im.naturalWidth * scaleN);
+      const dh = Math.round(im.naturalHeight * scaleN);
+      const cv = document.createElement('canvas');
+      cv.width = nw; cv.height = nh;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, nw, nh);
+      ctx.drawImage(im, ox, oy, dw, dh);
+      let d;
+      try { d = await uploadCanvas(cv, 'outpaint_' + (n.label || 'image') + '.png'); }
+      catch (e) { flashEditError('上传失败：' + e.message); return; }
+      const made = addImageNode({ path: d.path, label: d.name, x: n.x + n.w + 60, y: n.y, w: Math.max(200, b.w), h: Math.max(200, b.h) });
+      if (made) made._from = [n.id];
+      drawLinks();
+      closeEdit();
+      // 通知 app.js：扩图结果直接开 composer（低强度续画），老板不用再手动点
+      window.dispatchEvent(new CustomEvent('ink:outpainted', { detail: { id: made && made.id, path: d.path, src: d.src, srcPath: n.path } }));
+    }
+  }
+  async function applyGrid() {
+    const op = gridOp;
+    const n = byId(op.id);
+    if (!n || !n.src) { closeEdit(); return; }
+    let im;
+    try { im = await loadImageEl(n.src); }
+    catch (e) { flashEditError(e.message); return; }
+    const rects = cellRects(n, op);
+    if (!rects.length) { closeEdit(); return; }
+    const s = scaleFor(n, im);
+    const made = [];
+    pushUndo();
+    // 新节点按宫格排布在原图右侧
+    const gap = 36, ox = n.x + n.w + 70;
+    let px = 0, py = 0, rowH = 0;
+    const cols = op.cols;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(16, Math.round(r.w * s)); cv.height = Math.max(16, Math.round(r.h * s));
+      cv.getContext('2d').drawImage(im,
+        Math.round((r.x - n.x) * s), Math.round((r.y - n.y) * s), cv.width, cv.height,
+        0, 0, cv.width, cv.height);
+      let d;
+      try { d = await uploadCanvas(cv, 'grid_' + (i + 1) + '_' + (n.label || 'image') + '.png'); }
+      catch (e) { flashEditError('第 ' + (i + 1) + ' 块上传失败：' + e.message); break; }
+      const node = addImageNode({ path: d.path, label: d.name, x: ox + px, y: n.y + py, w: r.w, h: r.h });
+      if (node) { node._from = [n.id]; made.push(node); }
+      px += r.w + gap; rowH = Math.max(rowH, r.h);
+      if ((i + 1) % cols === 0) { px = 0; py += rowH + gap; rowH = 0; }
+    }
+    drawLinks(); drawMinimap();
+    closeEdit();
+  }
+  function flashEditError(msg) {
+    const bar = document.getElementById('cvEditBar');
+    if (!bar) return;
+    let tip = bar.querySelector('.cv-edit-tip');
+    if (!tip) { tip = document.createElement('span'); tip.className = 'cv-edit-tip'; bar.appendChild(tip); }
+    tip.textContent = '⚠ ' + msg;
+    tip.classList.add('err');
   }
 
   /* ---------------- 对齐吸附（repo3 canvas-alignment.ts） ---------------- */
@@ -528,7 +884,14 @@
 
   /* ---------------- 指针交互 ---------------- */
   function onPointerDown(e) {
-    if (e.target.closest('.cv-minimap') || e.target.closest('.cv-toolbar') || e.target.closest('.cv-nodebar') || e.target.closest('.cv-composer')) return;
+    if (e.target.closest('.cv-minimap') || e.target.closest('.cv-toolbar') || e.target.closest('.cv-nodebar') || e.target.closest('.cv-composer') || e.target.closest('.cv-editbar') || e.target.closest('.cv-more-pop')) return;
+    // 编辑模式（裁剪/宫格/扩图）优先：层内拖框/拖线，层外点击不选中不弹卡片
+    if (edit || gridOp) {
+      const layer = e.target.closest('.cv-edit');
+      const tgtId = edit ? edit.id : gridOp.id;
+      if (layer && layer.dataset.id === tgtId && editPointerDown(e)) return;
+      return;
+    }
     board.setPointerCapture && board.setPointerCapture(e.pointerId);
     active.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (active.size === 2) {   // 双指捏合（repo1 touch-mouse 思路）
@@ -574,6 +937,7 @@
 
   function onPointerMove(e) {
     if (active.has(e.pointerId)) active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (editDrag) { editPointerMove(e); return; }
     if (!drag) return;
     if (drag.mode === 'pinch') {
       if (active.size < 2) return;
@@ -644,6 +1008,7 @@
 
   function onPointerUp(e) {
     active.delete(e.pointerId);
+    if (editDrag) { editPointerUp(); return; }
     if (!drag) return;
     const d = drag; drag = null;
     guidesEl.innerHTML = '';
@@ -730,6 +1095,7 @@
         from: Array.isArray(n._from) ? n._from : undefined,
         styleRef: n._styleRef || undefined,
         pair: Array.isArray(n._pair) && n._pair.length ? n._pair : undefined,
+        gen: n._gen || undefined,
       })),
     };
     try { localStorage.setItem('ink-canvas', JSON.stringify(data)); } catch (e) { /* 空间满 */ }
@@ -754,6 +1120,7 @@
         _from: Array.isArray(n.from) ? n.from : undefined,
         _styleRef: !!n.styleRef,
         _pair: Array.isArray(n.pair) && n.pair.length ? n.pair : undefined,
+        _gen: n.gen || undefined,
         status: n.status === 'running' ? 'stale' : (n.status || 'ok'),
       });
       const incoming = (data.nodes || []).map(norm);
@@ -812,7 +1179,10 @@
     if (e.key === '0') { zoomAtCenter(1 / vp.k); return; }
     if (e.key === '+' || e.key === '=') { zoomAtCenter(1.2); return; }
     if (e.key === '-') { zoomAtCenter(1 / 1.2); return; }
-    if (e.key === 'Escape') setSel([]);
+    if (e.key === 'Escape') {
+      if (edit || gridOp) { closeEdit(); e._inkEditClosed = true; }   // 消费标记：app.js 不再连带收 composer
+      else setSel([]);
+    }
   }
   function onKeyUp(e) {
     if (e.code === 'Space') { spaceDown = false; board.classList.remove('space'); }
@@ -919,5 +1289,9 @@
     },
     // 「当前垫图」徽标：工作台上传或画布「设为垫图」时同步
     setRefMarker,
+    // 图片编辑族（裁剪/宫格/扩图）：app.js 节点条按钮调用
+    startCrop, startOutpaint, startGrid,
+    cancelEdit: closeEdit,
+    editActive: () => (edit ? edit.mode : (gridOp ? 'grid' : null)),
   };
 })();

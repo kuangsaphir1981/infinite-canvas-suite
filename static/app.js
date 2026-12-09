@@ -152,6 +152,8 @@ async function loadModels(force = false) {
     else if (d.default_model && state.models.some(m => m.id === d.default_model)) sel.value = d.default_model;
     updateModelSelection();
     updateRunStatus();
+    // 就地生成卡片开着时同步刷新其模型下拉（标注随之重算）
+    if ($('cvComposer') && !$('cvComposer').hidden) fillComposerModel();
     if (!force) hint.textContent = `已从 NVAI 读取 ${d.count} 个可用文生图模型，画幅将按所选模型的原生分辨率自动匹配。`;
   } catch (e) {
     hint.textContent = `读取模型失败：${e.message}。请确认 NVAI 已启动，或点「刷新模型」重试。`;
@@ -674,6 +676,8 @@ async function generate() {
         ref_mode: effMode,
         denoise: parseFloat($('denoise').value),
         model: $('modelSelect').value || undefined,
+        // 再次运行/复制 Prompt 的原材料：主题与画风（prompt 本身后端快照已有）
+        note: { theme: ($('themeInput').value || '').trim(), style: state.selected || '', from: 'work' },
       })
     });
     if (d.error) throw new Error(d.error);
@@ -683,7 +687,8 @@ async function generate() {
       const sizes = { '1:1': [340, 340], '3:4': [330, 440], '4:3': [440, 330],
         '2:3': [320, 480], '3:2': [480, 320], '16:9': [480, 270], '9:16': [280, 500] };
       const [w, h] = sizes[$('ratioSelect').value] || [320, 480];
-      InkCanvas.addPlaceholder({ jobId: d.job_id, w, h, label: '正在出图 · ' + modeLabel(effMode), from: fromIds });
+      InkCanvas.addPlaceholder({ jobId: d.job_id, w, h, label: '正在出图 · ' + modeLabel(effMode), from: fromIds,
+        meta: { theme: ($('themeInput').value || '').trim(), style: state.selected || '', from: 'work' } });
     }
     pollJob(d.job_id);
   } catch (e) {
@@ -741,7 +746,7 @@ function pollJob(id) {
         $('btnGenerate').disabled = false;
         // 画布上有占位就先落回画布（跨视图也清掉，防止残留假进度）
         const hadPh = canvasReady && window.InkCanvas && InkCanvas.hasPlaceholder(id);
-        if (hadPh) InkCanvas.resolvePlaceholder(id, j.files || []);
+        if (hadPh) InkCanvas.resolvePlaceholder(id, j.files || [], { snap: j.request_snapshot });
         // 工作台视图：没有落画布时才弹页面内预览
         if (document.body.dataset.view === 'work' && !hadPh) {
           const rp = $('resultPreview');
@@ -915,6 +920,9 @@ function switchView(view) {
     if (!cv || !cv.hidden) {
       const c = $('cvComposer');
       if (c && !c.hidden) closeComposer();   // 切走时收起就地卡片
+      const mp = $('cvMorePop');
+      if (mp) mp.hidden = true;              // 「⋯ 更多」弹层同样收起
+      if (window.InkCanvas && InkCanvas.editActive && InkCanvas.editActive()) InkCanvas.cancelEdit();   // 编辑层随视图收起
     }
     window.scrollTo(0, 0);
   }
@@ -981,6 +989,118 @@ function bindCanvasEvents() {
   $('cvAnchorBtn').addEventListener('click', () => {
     const n = canvasSel[0];
     if (n && n.kind === 'image') window.InkCanvas && InkCanvas.toggleStyleAnchor(n.id);
+  });
+
+  /* ⋯ 更多 菜单：图片编辑族（裁剪/宫格/扩图）+ 生成元数据（再次运行/复制 Prompt）
+   * 功能学自 Infinite-Canvas（其声明禁止复制代码），交互与实现全部自研。 */
+  function hideMorePop() { const p = $('cvMorePop'); if (p) p.hidden = true; }
+  $('cvMore').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('cvMorePop');
+    if (!pop) return;
+    if (!pop.hidden) { pop.hidden = true; return; }
+    const n = canvasSel[0];
+    const full = !!(n && n.kind === 'image' && n.path);
+    ['cvCrop', 'cvGrid', 'cvOut'].forEach(id => { $(id).disabled = !full; });
+    const hasGen = !!(full && InkCanvas.nodeById && (InkCanvas.nodeById(n.id) || {})._gen);
+    $('cvRerun').disabled = !hasGen;
+    $('cvCopyPrompt').disabled = !hasGen;
+    let meta = '这张图还没有记录生成参数（旧图或上传图）';
+    if (hasGen) {
+      const g = (InkCanvas.nodeById(n.id) || {})._gen;
+      const bits = [];
+      if (g.snap) {
+        bits.push(modeLabel(g.snap.ref_mode) + ' · ' + (g.snap.model || '自动') + ' · ' + (g.snap.ratio || '?') + ' · 强度 ' + Number(g.snap.denoise).toFixed(2));
+      }
+      if (g.raw && g.raw.style) bits.push('画风 ' + g.raw.style);
+      if (g.raw && g.raw.theme) bits.push('主题「' + g.raw.theme.slice(0, 24) + (g.raw.theme.length > 24 ? '…' : '') + '」');
+      meta = '生成参数：' + (bits.join(' · ') || '（快照不完整）');
+    }
+    $('cvMoreMeta').textContent = meta;
+    pop.hidden = false;
+  });
+  document.addEventListener('click', (e) => {
+    const pop = $('cvMorePop');
+    if (pop && !pop.hidden && !e.target.closest('.cv-more-pop') && !e.target.closest('#cvMore')) pop.hidden = true;
+  });
+  $('cvCrop').addEventListener('click', () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (n && n.kind === 'image') InkCanvas.startCrop(n.id);
+  });
+  $('cvGrid').addEventListener('click', () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (n && n.kind === 'image') InkCanvas.startGrid(n.id);
+  });
+  $('cvOut').addEventListener('click', () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (n && n.kind === 'image') InkCanvas.startOutpaint(n.id);
+  });
+  $('cvRerun').addEventListener('click', () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (n) rerunNode(n.id);
+  });
+  $('cvCopyPrompt').addEventListener('click', async () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (!n) return;
+    const g = (InkCanvas.nodeById(n.id) || {})._gen;
+    const p = g && g.snap && g.snap.prompt;
+    if (!p) return setGenHint('这张图没有存 Prompt 记录');
+    try { await navigator.clipboard.writeText(p); setGenHint('已复制完整 Prompt（' + p.length + ' 字）'); }
+    catch (e) { setGenHint('复制失败：' + e.message); }
+  });
+  function setGenHint(msg) { $('cvGenHint').textContent = msg; }
+
+  /* 再次运行：拿当初的元数据直接回放 /api/generate（LLM 已写好 Prompt，无需重跑） */
+  async function rerunNode(nodeId) {
+    const full = InkCanvas.nodeById(nodeId);
+    const g = full && full._gen;
+    if (!g || !g.snap || !g.snap.prompt) return setGenHint('这张图没有完整生成参数，无法再次运行');
+    const snap = g.snap;
+    // 引用的垫图节点可能已被删：过滤不存在的文件路径（服务端也会兜底）
+    const keep = (arr) => (Array.isArray(arr) ? arr : []);
+    const inCanvas = document.body.dataset.view === 'canvas';
+    setGenHint('再次运行：' + modeLabel(snap.ref_mode) + ' · ' + (snap.model || '自动') + '…');
+    try {
+      const d = await api('/api/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: snap.prompt,
+          // 快照里的 prompt 已是成品：不发送 prompt_ref_mode 锁（等同手写 Prompt 放行）
+          images: keep(snap.images),
+          extra_refs: keep(snap.extra_refs),
+          ratio: snap.ratio, batch: Math.max(1, Math.min(8, snap.batch || 1)),
+          use_llm: false,
+          ref_mode: snap.ref_mode,
+          denoise: snap.denoise_requested != null ? snap.denoise_requested : snap.denoise,
+          model: snap.model || undefined,
+          note: Object.assign({}, g.raw, { from: 'rerun', src_label: full.label || '' }),
+        }),
+      });
+      if (d.error) throw new Error(d.error);
+      if (inCanvas) {
+        const sizes = { '1:1': [340, 340], '3:4': [330, 440], '4:3': [440, 330],
+          '2:3': [320, 480], '3:2': [480, 320], '16:9': [480, 270], '9:16': [280, 500] };
+        const [w, h] = sizes[snap.ratio] || [320, 480];
+        InkCanvas.addPlaceholder({ jobId: d.job_id, w, h, label: '再次运行 · ' + (full.label || ''),
+          x: full.x + full.w + 90, y: full.y, from: [nodeId],
+          meta: Object.assign({}, g.raw, { from: 'rerun' }) });
+      }
+      pollJob(d.job_id);
+    } catch (e) {
+      setGenHint('再次运行失败：' + e.message);
+    }
+  }
+
+  /* 扩图完成 → 自动为结果开 composer，低强度续画 */
+  window.addEventListener('ink:outpainted', (e) => {
+    const d = e.detail || {};
+    if (!d.id || !window.InkCanvas) return;
+    openComposer(d.id);
+    const dn = $('cvCompDenoise');
+    dn.value = '0.45'; $('cvCompDenoiseVal').textContent = '0.45';
+    if ($('cvCompMode').value === 'none') { $('cvCompMode').value = 'style'; syncCompMode(); }
+    $('cvCompTheme').value = '向白色空白区域自然延展画面：延续原有的构图、笔墨、留白与氛围，补全四周内容，接缝无痕';
+    setCompStatus('扩图完成：已填白并自动设低强度续画。可直接✦生成，或改主题/强度');
   });
   // 合成组按钮三态：引导中（picking）→ 高亮等待；已配对 → 「⇄ 已配对」；常规 → 「⇄ 合成组」。
   // 选中 1 张可用（进入引导），选中 2 张可用（直接配对/解除），其余禁用。
@@ -1056,8 +1176,26 @@ function bindCanvasEvents() {
   window.addEventListener('ink:nodeclick', handleNodeClick);
   window.addEventListener('ink:camera', positionComposer);
   $('cvCompClose').addEventListener('click', closeComposer);
+  $('cvCompTpl').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const p = $('cvCompTplPanel');
+    if (!p) return;
+    if (!p.hidden) { p.hidden = true; }
+    else { renderTplPanel(); p.hidden = false; }
+    positionComposer();   // 面板开合改变卡片高度，重新贴边定位
+  });
   $('cvCompGo').addEventListener('click', composerGenerate);
   $('cvCompMode').addEventListener('change', syncCompMode);
+  $('cvCompModel').addEventListener('change', updateCompModelHint);
+  $('cvCompModelRefresh').addEventListener('click', async () => {
+    $('cvCompModelRefresh').disabled = true;
+    $('cvCompModelHint').textContent = '正在从 NVAI 刷新模型清单…';
+    const before = state.models.length;
+    await loadModels(true);   // 内部消化错误：失败时改写工作台 modelHint
+    if (state.models.length) fillComposerModel();
+    else $('cvCompModelHint').textContent = '刷新失败：请确认 NVAI 已启动（详见工作台「出图模型」旁的提示）。';
+    $('cvCompModelRefresh').disabled = false;
+  });
   $('cvCompDenoise').addEventListener('input', () => {
     $('cvCompDenoiseVal').textContent = parseFloat($('cvCompDenoise').value).toFixed(2);
   });
@@ -1072,6 +1210,14 @@ function bindCanvasEvents() {
       $('cvGenHint').textContent = '已退出合成组配对引导';
       return;
     }
+    // 编辑模式（裁剪/宫格/扩图）：canvas.js 先按 Esc 收尾并打 _inkEditClosed 标记，
+    // 两种情况都不该连带收 composer：①刚被 canvas.js 收掉（标记）②输入框里按 Esc（canvas.js 跳过，状态还在）
+    if (e._inkEditClosed) return;
+    if (window.InkCanvas && InkCanvas.editActive && InkCanvas.editActive()) return;
+    const tp = $('cvCompTplPanel');
+    if (tp && !tp.hidden) { tp.hidden = true; positionComposer(); return; }
+    if (!($('cvMorePop') || {}).hidden) { hideMorePop(); return; }
+    if (e.target && e.target.closest && e.target.closest('textarea, input, select')) return;   // 输入框里的 Esc 不关卡片
     if (!$('cvComposer').hidden) closeComposer();
   });
 }
@@ -1105,6 +1251,7 @@ function openComposer(nodeId) {
   card.hidden = false;
   InkCanvas.setComposerAnchor(nodeId);
   fillComposerSelects();
+  fillComposerModel();
   renderCompRefs();
   syncCompMode();
   setCompStatus('');
@@ -1114,6 +1261,8 @@ function openComposer(nodeId) {
 
 function closeComposer() {
   $('cvComposer').hidden = true;
+  const tp = $('cvCompTplPanel');
+  if (tp) tp.hidden = true;   // 模板面板随卡片一起收起
   if (window.InkCanvas) InkCanvas.setComposerAnchor(null);
   comp.anchorId = null; comp.refs = [];
 }
@@ -1169,6 +1318,107 @@ function renderCompRefs() {
   });
 }
 
+/* ---------------- 提示词模板库（学习 Infinite-Canvas 模板库设计，内容水墨向自研） ----------------
+ * 分类模板卡 → 一键填入主题框；支持 [计数]/[总数] 占位符搭配循环出图；
+ * 「＋存当前」把正在用的主题存成个人模板（localStorage，随画布存档独立）。 */
+const TPL_CATS = [
+  { name: '构图', items: [
+    { t: '三分法构图', p: '画面主体位于三分线交点，前景、中景、远景层次分明，主次有序，视觉重心稳定' },
+    { t: '大面积留白', p: '画面保留大面积空白（天头或一侧留白超过三分之一），以虚托实，空灵疏朗，无物处亦是画' },
+    { t: '对角线构图', p: '主体沿对角线方向伸展，动势强烈，气脉贯通整幅画面' },
+    { t: 'S形深远', p: '溪岸、小径或山势呈 S 形迂回延展，曲径通幽，层层推远，深远之境' },
+    { t: '框景借景', p: '透过门洞、窗棂或树枝的缝隙望向主景，框景借景，景中有景' } ] },
+  { name: '视角', items: [
+    { t: '高远俯瞰', p: '自高处俯瞰群山屋舍，视野开阔，群山俯伏于脚下' },
+    { t: '平远江岸', p: '平视远望，江面辽阔，对岸烟树朦胧，平远之境' },
+    { t: '仰观飞瀑', p: '自谷底仰望飞瀑直下，绝壁高耸，气势逼人' },
+    { t: '近景特写', p: '近景特写主体占据画面大半，纤毫毕现，背景虚化淡出' } ] },
+  { name: '光影气氛', items: [
+    { t: '晨雾初开', p: '清晨薄雾缭绕林间山头，雾气未散，光线柔和湿润，朦胧含混' },
+    { t: '月夜清辉', p: '月色清辉洒落江面屋檐，夜色如水，明暗层次静谧克制' },
+    { t: '雨后空明', p: '雨后山色空明，空气澄澈，枝叶湿润带水光，天边云隙透光' },
+    { t: '雪意寒林', p: '冬日寒林积雪，天色灰白，寒气肃穆，枯枝负雪挺立' } ] },
+  { name: '人物', items: [
+    { t: '高士独坐', p: '高士独坐山石或亭中，衣纹简逸，神态萧散，人与自然两忘' },
+    { t: '行旅小人', p: '行旅小人穿行山路桥头，人物极小而山川极大，寄身天地之间' },
+    { t: '仕女闲趣', p: '仕女凭栏或执扇闲立，姿态娴静，衣带飘逸，神情含蓄' } ] },
+  { name: '花鸟', items: [
+    { t: '折枝特写', p: '折枝式构图，一枝花鸟自画边探入，枝干苍劲，花朵疏密得当' },
+    { t: '寒禽枯枝', p: '一只禽鸟独立枯枝，羽毛蓬松瑟缩，枝梢微颤，荒寒之境' },
+    { t: '荷塘清趣', p: '荷叶田田高低错落，荷花半开，水面空阔，清逸脱俗' } ] },
+  { name: '山水', items: [
+    { t: '烟云供养', p: '山间烟云流动，云断山腰，山体若隐若现，云气生姿' },
+    { t: '溪山行旅', p: '主峰堂堂居中，溪桥行旅点缀其间，可居可游，山水大气' },
+    { t: '寒江独钓', p: '空旷江面一叶扁舟独钓，远山一抹，极简空寂' } ] },
+  { name: '循环·系列', items: [
+    { t: '四季系列', p: '同一片山居庭院，春、夏、秋、冬四时之景依次变化', loop: true },
+    { t: '计数系列', p: '[计数]枝寒梅斜插粗陶瓶中，瓶中小景渐次丰富', loop: true },
+    { t: '晨昏渐进', p: '同一窗景从清晨到薄暮，光线由亮转暗，色调渐暖再转冷', loop: true } ] },
+];
+const TPL_LS = 'ink.userTpls.v1';
+
+function loadUserTpls() {
+  try { return JSON.parse(localStorage.getItem(TPL_LS) || '[]'); } catch (e) { return []; }
+}
+function saveUserTpls(list) {
+  try { localStorage.setItem(TPL_LS, JSON.stringify(list.slice(0, 60))); } catch (e) { /* 满则止 */ }
+}
+
+function renderTplPanel() {
+  const panel = $('cvCompTplPanel');
+  if (!panel) return;
+  const cats = TPL_CATS.slice();
+  const user = loadUserTpls();
+  if (user.length) cats.unshift({ name: '我的', items: user, user: true });
+  const cur = panel.dataset.cat || cats[0].name;
+  const cat = cats.find(c => c.name === cur) || cats[0];
+  const chips = cats.map(c =>
+    `<button type="button" class="ctp-tab${c.name === cur ? ' on' : ''}" data-cat="${escapeHtml(c.name)}">${escapeHtml(c.name)}</button>`).join('');
+  const cards = cat.items.map((it, i) =>
+    `<div class="ctp-card" data-i="${i}" title="${escapeHtml(it.p)}">
+      <b>${escapeHtml(it.t)}</b>
+      <span>${escapeHtml(it.p.slice(0, 40))}${it.p.length > 40 ? '…' : ''}</span>
+      ${it.loop ? '<em class="ctp-loop">可配 [计数] 循环</em>' : ''}
+      ${cat.user ? `<button type="button" class="ctp-del" data-del="${i}" title="删除这个个人模板">✕</button>` : ''}
+    </div>`).join('');
+  panel.innerHTML = `<div class="ctp-tabs">${chips}
+      <button type="button" class="ctp-tab ctp-save" id="ctpSave" title="把当前主题框内容存为个人模板">＋ 存当前</button>
+      <button type="button" class="ctp-tab ctp-close" id="ctpClose" title="收起模板库">▾</button></div>
+    <div class="ctp-grid">${cards || '<div class="ctp-empty">（暂无模板）</div>'}</div>
+    <div class="ctp-tip">点卡片即填入主题；主题里写 [计数]/[总数] 再选多张，即循环出图</div>`;
+  panel.dataset.cat = cat.name;
+  panel.dataset.items = JSON.stringify(cat.items);
+  panel.querySelectorAll('.ctp-tab[data-cat]').forEach(b => b.addEventListener('click', () => {
+    panel.dataset.cat = b.dataset.cat; renderTplPanel();
+  }));
+  panel.querySelectorAll('.ctp-card').forEach(card => card.addEventListener('click', (e) => {
+    if (e.target.closest('.ctp-del')) return;
+    const it = JSON.parse(panel.dataset.items || '[]')[parseInt(card.dataset.i)];
+    if (!it) return;
+    const ta = $('cvCompTheme');
+    ta.value = ta.value.trim() ? ta.value.trim() + '，' + it.p : it.p;
+    ta.focus();
+    setCompStatus('已填入模板「' + it.t + '」');
+  }));
+  panel.querySelectorAll('.ctp-del').forEach(b => b.addEventListener('click', () => {
+    const list = loadUserTpls();
+    list.splice(parseInt(b.dataset.del), 1);
+    saveUserTpls(list);
+    renderTplPanel();
+  }));
+  panel.querySelector('#ctpSave').addEventListener('click', () => {
+    const t = $('cvCompTheme').value.trim();
+    if (!t) return setCompStatus('主题框是空的，没什么可保存', true);
+    const list = loadUserTpls();
+    list.unshift({ t: t.slice(0, 12) || '自定义', p: t, loop: /\[(计数|总数)\]/.test(t) });
+    saveUserTpls(list);
+    panel.dataset.cat = '我的';
+    renderTplPanel();
+    setCompStatus('已存为个人模板（「我的」分类）');
+  });
+  panel.querySelector('#ctpClose').addEventListener('click', () => { panel.hidden = true; positionComposer(); });
+}
+
 function syncCompMode() {
   const mode = $('cvCompMode').value;
   const box = $('cvCompDenoiseBox');
@@ -1177,6 +1427,64 @@ function syncCompMode() {
   if (mode === 'lineart' || mode === 'style') dn.max = '0.75'; else dn.max = '0.95';
   if (parseFloat(dn.value) > parseFloat(dn.max)) dn.value = dn.max;
   $('cvCompDenoiseVal').textContent = parseFloat(dn.value).toFixed(2);
+  fillComposerModel();   // 模式变了，模型「是否推荐」标注随之重算
+}
+
+/* 就地生成卡片的模型选择：清单来自 NVAI，按当前垫图模式标注每个模型
+ * 在本环境（已安装 + 显存 + 能力）下是否推荐。能力规则与后端 pick_model 一致：
+ * 线稿保形/风格重绘需 img2img；构图参考需 references>0；不传图任意已安装模型。 */
+function compModelCapable(m, mode) {
+  if (mode === 'none') return true;
+  if (mode === 'compose') return m.references > 0;
+  return !!m.img2img;   // lineart / style
+}
+function compModelBest(mode) {
+  const pool = state.models.filter(m => m.installed && compModelCapable(m, mode));
+  return pool.find(m => m.recommended) || pool.find(m => m.family === 'qwenimage') || pool[0] || null;
+}
+function fillComposerModel() {
+  const sel = $('cvCompModel');
+  if (!sel) return;
+  const mode = $('cvCompMode').value;
+  if (!state.models.length) {
+    sel.innerHTML = '<option value="">正在读取 NVAI 模型…</option>';
+    $('cvCompModelHint').textContent = '模型清单还没拉取到：点 ↻ 从 NVAI 刷新（NVAI 未启动时会自动拉起）。';
+    return;
+  }
+  const prev = sel.value;
+  sel.innerHTML = state.models.map(m => {
+    const ok = compModelCapable(m, mode);
+    const tags = [];
+    if (!ok) tags.push('✖ 当前模式不可用');
+    else tags.push(m.recommended ? '✔ 推荐' : '可用');
+    if (m.references > 0) tags.push('参考图×' + m.references);
+    if (m.img2img) tags.push('图生图');
+    if (m.fits_vram === 'knapp') tags.push('显存紧');
+    return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)}${tags.length ? ' · ' + tags.join('/') : ''}</option>`;
+  }).join('');
+  // 保留用户已选（仍可用时），否则自动切到本模式最优
+  const keep = state.models.find(m => m.id === prev && m.installed && compModelCapable(m, mode));
+  const best = compModelBest(mode);
+  sel.value = (keep || best || {}).id || '';
+  updateCompModelHint();
+}
+function updateCompModelHint() {
+  const el = $('cvCompModelHint');
+  if (!el) return;
+  const mode = $('cvCompMode').value;
+  const m = state.models.find(x => x.id === $('cvCompModel').value);
+  if (!m) { el.textContent = ''; return; }
+  const modeName = { lineart: '线稿保形', style: '风格重绘', compose: '构图参考', none: '不传图·纯文生图' }[mode] || mode;
+  const bits = [m.name];
+  if (m.recommended) bits.push('NVAI 官方推荐');
+  if (compModelCapable(m, mode)) bits.push('✔ 适配当前模式（' + modeName + '）');
+  else bits.push('✖ 不适配当前模式：' + (mode === 'compose' ? '不支持参考图合成' : '不支持图生图') + '，生成时会自动换模型');
+  if (m.img2img) bits.push('图生图');
+  if (m.references > 0) bits.push('参考图最多×' + m.references);
+  if (m.steps) bits.push(m.steps + '步');
+  if (m.fits_vram === 'knapp') bits.push('显存偏紧（速度下降，偶发 OOM）');
+  else if (m.vram_gb) bits.push('显存约 ' + m.vram_gb + 'GB');
+  el.textContent = bits.join(' · ') + '。标注实时反映当前 NVAI 环境（已安装/显存/能力），选「✖」项时后端会自动改用本模式推荐模型。';
 }
 
 function setCompStatus(msg, isErr) {
@@ -1229,65 +1537,93 @@ async function composerGenerate() {
   const styleNum = $('cvCompStyle').value;
   if (!styleNum) return setCompStatus('请先选择画风', true);
   const ratio = $('cvCompRatio').value;
-  const batch = parseInt($('cvCompBatch').value);
+  let batch = parseInt($('cvCompBatch').value);
   const denoise = parseFloat($('cvCompDenoise').value);
-  const useTemplate = $('templateMode').checked;
+  let useTemplate = $('templateMode').checked;
+
+  /* [计数]/[总数] 循环出图（学习 Infinite-Canvas 循环节点，自研重实现）：
+   * 主题里写 [计数]/[总数]（如「[计数]枝寒梅」选6张），每轮把占位符换成
+   * 1..n / n 再各生成 1 张。每轮都要按替换后的主题重写 Prompt，
+   * 自动改用模板 Prompt（LLM 逐轮写太慢），并在状态里说明。 */
+  const loopRe = /\[(计数|总数)\]/;
+  const isLoop = loopRe.test(theme) && batch > 1;
+  if (isLoop && !useTemplate) {
+    useTemplate = true;
+    setCompStatus('检测到 [计数]/[总数]：循环出图 ' + batch + ' 轮，自动改用模板 Prompt（更快更稳）');
+  }
   $('cvCompGo').disabled = true;
 
-  // 占位节点：贴在锚点图右侧，带参考连线
-  const anchor = InkCanvas.nodeById(comp.anchorId);
   const sizes = { '1:1': [340, 340], '3:4': [330, 440], '4:3': [440, 330],
     '2:3': [320, 480], '3:2': [480, 320], '16:9': [480, 270], '9:16': [280, 500] };
   const [pw, ph] = sizes[ratio] || [320, 480];
   const fromIds = comp.refs.map(r => r.nodeId).filter(Boolean);
+  const anchor = InkCanvas.nodeById(comp.anchorId);
   const anchorW = anchor ? anchor.w : 320;
-  const phNode = InkCanvas.addPlaceholder({
-    w: pw, h: ph, label: '就地生成 · ' + modeLabel(mode),
-    x: anchor ? anchor.x + anchorW + 90 : undefined,
-    y: anchor ? anchor.y : undefined,
-    from: fromIds,
-  });
+
+  const subTheme = (t, i, total) => t.replace(/\[计数\]/g, String(i)).replace(/\[总数\]/g, String(total));
+  const oneShot = async (themeThis, batchThis, roundLabel) => {
+    const phNode = InkCanvas.addPlaceholder({
+      w: pw, h: ph, label: roundLabel + ' · ' + modeLabel(mode),
+      x: anchor ? anchor.x + anchorW + 90 : undefined,
+      y: anchor ? anchor.y : undefined,
+      from: fromIds,
+      meta: { theme: themeThis, style: styleNum, from: 'composer' },   // 再次运行原材料
+    });
+    try {
+      setCompStatus(useTemplate ? '模板生成 Prompt…' : '大模型撰写 Prompt…');
+      updateComposerPh(phNode, '正在生成 Prompt…', 0.08);
+      let prompt = null;
+      try {
+        prompt = await runComposerPrompt(useTemplate ? 'template' : 'llm', mode, refs.length > 0, themeThis);
+      } catch (e1) {
+        if (useTemplate) throw e1;
+        setCompStatus('大模型撰写失败（' + e1.message + '），自动改用模板 Prompt 继续', true);
+        updateComposerPh(phNode, 'Prompt 降级为模板，继续出图…', 0.12);
+        prompt = await runComposerPrompt('template', mode, refs.length > 0, themeThis);
+      }
+      setCompStatus('出图中…结果会落在画布上');
+      updateComposerPh(phNode, '正在出图…', 0.15);
+      const g = await api('/api/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          prompt_ref_mode: mode,
+          images: mode !== 'none' ? refs.map(r => r.path) : [],
+          extra_refs: mode !== 'none' ? refs.slice(1).map(r => r.path) : [],
+          ratio, batch: batchThis, use_llm: !useTemplate,
+          ref_mode: mode, denoise,
+          model: $('cvCompModel').value || $('modelSelect').value || undefined,
+          note: { theme: themeThis, style: styleNum, from: 'composer' },
+        }),
+      });
+      if (g.error) throw new Error(g.error);
+      comp.job = g.job_id;
+      // 占位已在画布上：把 jobId 挂上去，复用通用 pollJob 的进度/成图闭环
+      InkCanvas.attachJob(phNode.id, g.job_id);
+      pollJob(g.job_id);
+      watchComposerJob(g.job_id);
+    } catch (e) {
+      // 本轮失败：占位节点标错，不再让假进度挂着
+      InkCanvas.failPlaceholderById(phNode.id, e.message);
+      throw e;
+    }
+  };
 
   try {
-    // 第一步：本地 LLM/模板把主题写成贴合画风与垫图模式的 prompt。
-    // LLM 失败/超时不再整单报废：自动降级用模板 Prompt 重试（与工作台「模板模式」同源）。
-    setCompStatus(useTemplate ? '模板生成 Prompt…' : '大模型撰写 Prompt…');
-    updateComposerPh(phNode, '正在生成 Prompt…', 0.08);
-    let prompt = null;
-    try {
-      prompt = await runComposerPrompt(useTemplate ? 'template' : 'llm', mode, refs.length > 0);
-    } catch (e1) {
-      if (useTemplate) throw e1;
-      setCompStatus('大模型撰写失败（' + e1.message + '），自动改用模板 Prompt 继续', true);
-      updateComposerPh(phNode, 'Prompt 降级为模板，继续出图…', 0.12);
-      prompt = await runComposerPrompt('template', mode, refs.length > 0);
+    if (!isLoop) {
+      await oneShot(theme, batch, '就地生成');
+    } else {
+      // 循环：串行逐轮（NVAI 单卡并发会拖慢；并发模式暂不提供）
+      for (let i = 1; i <= batch; i++) {
+        comp.job = null;
+        setCompStatus('循环出图 第 ' + i + '/' + batch + ' 轮：「' + subTheme(theme, i, batch).slice(0, 30) + '」');
+        await oneShot(subTheme(theme, i, batch), 1, '循环 ' + i + '/' + batch);
+      }
+      setCompStatus('循环出图已提交 ' + batch + ' 轮，各自出图落画布');
     }
-
-    // 第二步：出图（prompt_ref_mode 与卡片模式一致，不会触发模式不匹配拦截）
-    setCompStatus('出图中…结果会落在画布上');
-    updateComposerPh(phNode, '正在出图…', 0.15);
-    const g = await api('/api/generate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt,
-        prompt_ref_mode: mode,
-        images: mode !== 'none' ? refs.map(r => r.path) : [],
-        extra_refs: mode !== 'none' ? refs.slice(1).map(r => r.path) : [],
-        ratio, batch, use_llm: !useTemplate,
-        ref_mode: mode, denoise,
-        model: $('modelSelect').value || undefined,
-      }),
-    });
-    if (g.error) throw new Error(g.error);
-    comp.job = g.job_id;
-    // 占位已在画布上：把 jobId 挂上去，复用通用 pollJob 的进度/成图闭环
-    InkCanvas.attachJob(phNode.id, g.job_id);
-    pollJob(g.job_id);
-    watchComposerJob(g.job_id);
   } catch (e) {
     comp.promptJob = null;
     setCompStatus('失败: ' + e.message, true);
-    InkCanvas.failPlaceholderById(phNode.id, e.message);
   } finally {
     $('cvCompGo').disabled = false;
   }
@@ -1298,9 +1634,10 @@ function updateComposerPh(phNode, stage, percent) {
   InkCanvas.updatePlaceholder(phNode.id, { stage, percent });
 }
 
-function runComposerPrompt(kind, modeEff, hasRefs) {
+function runComposerPrompt(kind, modeEff, hasRefs, themeOverride) {
   // 发起一次 prompt 任务并等待结果（llm 或 template）；modeEff 是生效的垫图模式
-  const theme2 = $('cvCompTheme').value.trim();
+  // themeOverride：循环出图传入本轮替换后的主题（缺省用输入框现值）
+  const theme2 = (themeOverride != null ? themeOverride : $('cvCompTheme').value.trim());
   const denoise2 = parseFloat($('cvCompDenoise').value);
   return (async () => {
     const d = await api('/api/prompt', {

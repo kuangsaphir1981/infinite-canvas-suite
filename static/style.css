@@ -325,6 +325,45 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
 .cv-nodebar button:disabled { opacity: .4; cursor: not-allowed; }
 .cv-nodebar button.on { border-color: #d9955c; background: #a34a1a; }
 .cv-nodebar #cvPairBtn.on { border-color: #4ea895; background: #116e60; }
+/* ⋯ 更多 弹出菜单 */
+.cv-more-pop { position: absolute; top: 52px; left: 50%; transform: translateX(-42%); z-index: 12;
+  display: flex; flex-direction: column; gap: 2px; min-width: 210px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px;
+  box-shadow: 0 8px 24px rgba(38,36,31,.18); }
+.cv-more-pop button { border: 0; background: transparent; color: var(--text); text-align: left;
+  border-radius: 7px; padding: 7px 10px; font-size: 12.5px; cursor: pointer; }
+.cv-more-pop button:hover { background: rgba(24,95,165,.08); }
+.cv-more-pop button:disabled { opacity: .4; cursor: not-allowed; }
+.cv-more-sep { height: 1px; background: var(--border); margin: 3px 4px; }
+.cv-more-note { font-size: 11px; color: var(--muted); padding: 5px 10px; line-height: 1.5; }
+/* 图片编辑覆盖层（在 world 内随相机变换） */
+.cv-edit { position: absolute; z-index: 6; cursor: crosshair; }
+.cv-edit .cv-edit-shade { position: absolute; inset: 0; background: transparent; }
+.cv-edit.out .cv-edit-shade { background: transparent; }
+.cv-edit .cv-edit-nodebox { position: absolute; inset: 0; border: 2px dashed rgba(24,95,165,.9); background: rgba(255,255,255,.55); }
+.cv-edit .cv-edit-box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 100000px rgba(38,36,31,.45); }
+.cv-edit.out .cv-edit-box { border-color: #a34a1a; box-shadow: none; }
+.cv-edit .cv-edit-box .h { position: absolute; width: 14px; height: 14px; background: #fff; border: 2px solid var(--accent); border-radius: 3px; }
+.cv-edit.out .cv-edit-box .h { border-color: #a34a1a; }
+.cv-edit .cv-edit-box .h.nw { left: -8px; top: -8px; cursor: nwse-resize; }
+.cv-edit .cv-edit-box .h.ne { right: -8px; top: -8px; cursor: nesw-resize; }
+.cv-edit .cv-edit-box .h.sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.cv-edit .cv-edit-box .h.se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.cv-edit .cv-grid-cut { position: absolute; background: rgba(217,149,92,.95); box-shadow: 0 0 6px rgba(163,74,26,.5); }
+.cv-edit .cv-grid-cut.v { top: 0; bottom: 0; width: 3px; margin-left: -1.5px; cursor: ew-resize; }
+.cv-edit .cv-grid-cut.h { left: 0; right: 0; height: 3px; margin-top: -1.5px; cursor: ns-resize; }
+.cv-edit .cv-grid-count { position: absolute; left: 50%; bottom: -34px; transform: translateX(-50%); white-space: nowrap;
+  font-size: 12px; color: #fff; background: rgba(38,36,31,.8); padding: 4px 12px; border-radius: 7px; pointer-events: none; }
+/* 编辑操作条 */
+.cv-editbar { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+  background: var(--ink); color: #fff; border-radius: 10px; padding: 6px 10px; z-index: 13; box-shadow: 0 4px 16px rgba(38,36,31,.3); }
+.cv-editbar span { font-size: 12px; opacity: .85; margin-right: 4px; }
+.cv-editbar button { border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.1); color: #fff; border-radius: 7px; padding: 4px 10px; font-size: 12px; }
+.cv-editbar button:hover { background: rgba(255,255,255,.22); }
+.cv-editbar button.apply { border-color: #4ea895; background: #116e60; }
+.cv-editbar button.danger { border-color: #d66a6a; background: rgba(163,45,45,.5); }
+.cv-editbar .cv-edit-tip { font-size: 11px; opacity: .65; margin-left: 6px; }
+.cv-editbar .cv-edit-tip.err { opacity: 1; color: #ffb3b3; }
 .cv-minimap { position: absolute; right: 14px; bottom: 14px; background: rgba(255,254,250,.92); border: 1px solid var(--border);
   border-radius: 8px; z-index: 10; cursor: pointer; box-shadow: 0 2px 10px rgba(38,36,31,.10); }
 .cv-hint { position: absolute; left: 14px; bottom: 12px; font-size: 11px; color: var(--muted); background: rgba(255,254,250,.85);
@@ -348,6 +387,27 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
 
 /* 就地生成卡片（点图片弹出，借鉴 infinite-canvas3 Composer 交互） */
 .cv-links { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: visible; }
+/* 提示词模板库面板（composer 内嵌） */
+.cv-comp-tpl { border-bottom: 1px solid var(--border); background: #fbf9f4; padding: 8px 10px; }
+.cv-comp-tpl[hidden] { display: none; }
+.ctp-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 7px; }
+.ctp-tab { font-size: 11px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.ctp-tab:hover { border-color: var(--accent); color: var(--accent); }
+.ctp-tab.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.ctp-tab.ctp-save { color: var(--green); border-color: #cfe4dc; }
+.ctp-tab.ctp-close { margin-left: auto; color: var(--muted); }
+.ctp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 208px; overflow-y: auto; }
+.ctp-card { position: relative; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  padding: 6px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ctp-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(38, 36, 31, .08); }
+.ctp-card b { font-size: 12px; }
+.ctp-card span { font-size: 10.5px; color: var(--muted); line-height: 1.45; }
+.ctp-card .ctp-loop { position: absolute; right: 6px; bottom: 5px; font-size: 9.5px; font-style: normal; color: var(--amber); }
+.ctp-card .ctp-del { position: absolute; top: 4px; right: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 11px; }
+.ctp-card .ctp-del:hover { color: var(--red); }
+.ctp-empty { font-size: 11px; color: var(--muted); grid-column: 1 / -1; padding: 8px 0; }
+.ctp-tip { font-size: 10.5px; color: var(--muted); margin-top: 6px; }
+
 .cv-composer { position: absolute; z-index: 14; width: 400px; background: var(--surface);
   border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px 12px;
   box-shadow: 0 10px 34px rgba(38,36,31,.22); }
@@ -372,6 +432,12 @@ body[data-view="canvas"] .canvas-view { display: grid; grid-template-columns: mi
 .cv-composer textarea:focus { outline: none; border-color: var(--accent); border-radius: 8px; padding: 6px 8px; }
 .cv-comp-status { font-size: 11px; color: var(--muted); min-height: 16px; margin: 2px 0 6px; }
 .cv-comp-status.err { color: var(--red); }
+/* 就地生成卡片：模型选择行（清单实时来自 NVAI，按当前模式标注 ✔推荐/可用/✖不可用） */
+.cv-comp-model { display: flex; gap: 6px; margin: 0 0 2px; }
+.cv-comp-model select { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px;
+  font-size: 12px; background: var(--surface); color: var(--ink); }
+.cv-comp-model button { flex: none; padding: 4px 10px; font-size: 13px; }
+.cv-comp-model-hint { font-size: 11px; color: var(--muted); margin: 0 0 6px; line-height: 1.5; }
 .cv-comp-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .cv-comp-bar select { border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; font-size: 12px;
   background: var(--surface); color: var(--ink); max-width: 120px; }

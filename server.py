@@ -296,6 +296,9 @@ def build_request_snapshot(body: dict, images: list, chosen: dict,
         "use_llm": bool(body.get("use_llm", True)),
         "prompt": body["prompt"],
         "prompt_chars": len(body.get("prompt", "")),
+        # 「再次运行」回放所需：额外参考图与前端备注（画风号/主题/来源），原样存档
+        "extra_refs": body.get("extra_refs", []),
+        "note": body.get("note") or {},
     }
     append_snapshot_log(snap, "submitted")
     return snap

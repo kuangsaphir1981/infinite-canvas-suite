@@ -187,12 +187,27 @@
       <button id="cvAnchorBtn" title="把这张图定义为风格锚点：之后画布上任何就地生成都会自动把它作为绘画风格参考一起合成">✧ 风格锚点</button>
       <button id="cvPairBtn" title="合成组：选中 1 张后点击本按钮，再点另一张图即可完成 ⇄ 连线（也可 Shift 加选两张后直接配对）。配对后两张图之间出现 ⇄ 配对线，生成新图时两张一起参与合成；已配对再点一次解除">⇄ 合成组</button>
       <button id="cvSetRef" title="把选中图片设为本次生成的垫图">◈ 设为垫图</button>
+      <button id="cvMore" title="更多操作：裁剪 / 宫格切分 / 扩图 / 再次运行 / 复制 Prompt">⋯ 更多</button>
       <button id="cvDown" title="下载选中图片">⬇ 下载</button>
       <button id="cvDup" title="复制（Ctrl+D）">⧉ 复制</button>
       <button id="cvDel" class="danger" title="删除（Delete）">✕ 删除</button>
     </div>
 
+    <!-- ⋯ 更多 弹出菜单（图片编辑族 + 生成元数据） -->
+    <div class="cv-more-pop" id="cvMorePop" hidden>
+      <button id="cvCrop" type="button" title="在图上拖拽选框，确认后裁出新图片节点">✂ 裁剪</button>
+      <button id="cvGrid" type="button" title="把图切成网格，每块自动落盘成独立图片节点（切割线可拖动微调）">▦ 宫格切分</button>
+      <button id="cvOut" type="button" title="向外拖拽图片边界，空白自动填白并开生成卡片续画（≤4K）">⛶ 扩图续画</button>
+      <div class="cv-more-sep"></div>
+      <button id="cvRerun" type="button" title="按这张图当初的 Prompt、画风、模式、强度原样再生成一次">↻ 再次运行</button>
+      <button id="cvCopyPrompt" type="button" title="复制这张图当初的完整 Prompt 到剪贴板">⧉ 复制 Prompt</button>
+      <div class="cv-more-note" id="cvMoreMeta">这张图还没有记录生成参数（旧图或上传图）</div>
+    </div>
+
     <canvas class="cv-minimap" id="cvMinimap" width="200" height="140" title="小地图：点击跳转"></canvas>
+
+    <!-- 图片编辑操作条（裁剪/宫格/扩图共用，学习 Infinite-Canvas 功能设计自研重实现） -->
+    <div class="cv-editbar" id="cvEditBar" hidden></div>
 
     <div class="cv-hint">滚轮缩放 · 拖拽平移 · Shift+拖拽框选 · 空格临时平移 · F 适配 · Delete 删除 · Ctrl+Z 撤销 · 拖入/粘贴图片直接上画布 · 点图片弹出生成卡片</div>
 
@@ -202,11 +217,18 @@
     <div class="cv-composer" id="cvComposer" hidden>
       <div class="cv-comp-head">
         <span>参考内容</span>
+        <button id="cvCompTpl" title="提示词模板库：水墨向分类模板，一键填入" type="button">❖ 模板</button>
         <button id="cvCompClose" title="关闭（Esc）" type="button">✕</button>
       </div>
+      <div class="cv-comp-tpl" id="cvCompTplPanel" hidden></div>
       <div class="cv-comp-ref" id="cvCompRef"></div>
       <textarea id="cvCompTheme" rows="3" placeholder="请输入你想要把这张图修改成什么（清空则纯文生图）"></textarea>
       <div class="cv-comp-status" id="cvCompStatus"></div>
+      <div class="cv-comp-model">
+        <select id="cvCompModel" title="出图模型（清单实时来自 NVAI，按当前垫图模式标注是否推荐）"></select>
+        <button id="cvCompModelRefresh" class="ghost" type="button" title="从 NVAI 重新拉取模型清单">↻</button>
+      </div>
+      <div class="cv-comp-model-hint" id="cvCompModelHint"></div>
       <div class="cv-comp-bar">
         <select id="cvCompStyle" title="画风"></select>
         <select id="cvCompMode" title="垫图模式">
@@ -216,9 +238,11 @@
           <option value="none">不传图</option>
         </select>
         <select id="cvCompRatio" title="画幅"></select>
-        <select id="cvCompBatch" title="数量">
+        <select id="cvCompBatch" title="数量（主题里用 [计数]/[总数] 可让每张各不相同，如「[计数]枝梅」出6张分别为1~6枝）">
           <option value="1">1 张</option><option value="2">2 张</option>
           <option value="3">3 张</option><option value="4">4 张</option>
+          <option value="5">5 张</option><option value="6">6 张</option>
+          <option value="8">8 张</option>
         </select>
         <button id="cvCompGo" class="primary" type="button">✦ 生成</button>
       </div>
