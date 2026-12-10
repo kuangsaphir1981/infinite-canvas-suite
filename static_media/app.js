@@ -208,9 +208,21 @@
       var lab = document.createElement('label');
       if (f.type === 'text') lab.className = 'wide';
       lab.textContent = f.label;
-      var inp = document.createElement('input');
-      inp.type = f.type === 'number' ? 'number' : 'text';
-      inp.placeholder = f.placeholder || '';
+      var inp;
+      if (f.type === 'select') {
+        inp = document.createElement('select');
+        (f.options || []).forEach(function (o) {
+          var op = document.createElement('option');
+          op.value = o.value; op.textContent = o.label;
+          inp.appendChild(op);
+        });
+      } else {
+        inp = document.createElement('input');
+        inp.type = f.type === 'number' ? 'number' : 'text';
+        if (f.min != null) inp.min = f.min;
+        if (f.max != null) inp.max = f.max;
+        inp.placeholder = f.placeholder || '';
+      }
       inp.dataset.key = f.key;
       lab.appendChild(inp);
       box.appendChild(lab);

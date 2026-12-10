@@ -42,7 +42,7 @@ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;backgroun
 .comp-params:empty{display:none}
 .comp-params label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:#9c9182}
 .comp-params label.wide{grid-column:1 / -1}
-.comp-params input{width:100%;background:#15120d;border:1px solid #3a3226;border-radius:7px;color:#eae3d6;padding:6px 8px;font-size:12px}
+.comp-params input,.comp-params select{width:100%;background:#15120d;border:1px solid #3a3226;border-radius:7px;color:#eae3d6;padding:6px 8px;font-size:12px}
 .comp-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
 .btn.tiny{padding:4px 8px;font-size:11px}
 .frame-btn{margin:6px 8px 8px}

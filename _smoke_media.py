@@ -238,6 +238,16 @@ ok('path.startswith("/api/media")' in srv and '"/media"' in srv, "⑦ 转发前�
 vform = {f["key"] for f in media_api._CAP["video"]["form"]}
 ok({"width", "height", "frames", "fps", "quality", "motion_speed", "audio_prompt"} <= vform,
    "⑧ 文生视频参数表单含 7 项")
+vfield = {f["key"]: f for f in media_api._CAP["video"]["form"]}
+ok(vfield["width"]["min"] == 256 and vfield["height"]["min"] == 256
+   and vfield["frames"]["min"] == 9 and vfield["fps"]["min"] == 1, "⑧ 尺寸/帧数/帧率下限与 NVAI 一致")
+ok(vfield["quality"]["type"] == "select"
+   and {o["value"] for o in vfield["quality"]["options"]} == {"standard", "full", "dfr"}, "⑧ quality 为字符串枚举(standard/full/dfr)")
+# NVAI 422 校验错误必须透传具体字段，不能笼统报「未返回 job id」
+err422 = {"detail": [{"loc": ["body", "height"], "msg": "Input should be greater than or equal to 256", "type": "greater_than_equal"}]}
+emsg = media_api._nvai_error(err422)
+ok("height" in emsg and "256" in emsg and "未返回" not in emsg, "⑧ 422 校验错误透传字段+阈值")
+ok(media_api._nvai_error({"error": "boom"}) == "boom", "⑧ error 字段透传")
 ok(media_api._CAP["img2video"].get("end_image") is True, "⑧ 图生视频标记首尾帧")
 ok(media_api._CAP["upscale_video"].get("accept") == "video", "⑧ 视频放大接受视频输入")
 ok(media_api._CAP["speech"].get("shared") and media_api._CAP["audio"].get("shared"), "⑧ 语音/音频共享节点形态")

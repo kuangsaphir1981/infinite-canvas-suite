@@ -25,14 +25,34 @@ from urllib.parse import parse_qs
 
 # 视频能力通用参数表单：前端按此动态渲染，留空则不下发（由 NVAI 用默认值）
 _VIDEO_FORM = [
-    {"key": "width", "label": "宽", "type": "number", "placeholder": "默认"},
-    {"key": "height", "label": "高", "type": "number", "placeholder": "默认"},
-    {"key": "frames", "label": "帧数", "type": "number", "placeholder": "默认"},
-    {"key": "fps", "label": "帧率", "type": "number", "placeholder": "默认"},
-    {"key": "quality", "label": "质量", "type": "number", "placeholder": "默认"},
-    {"key": "motion_speed", "label": "运动速度", "type": "number", "placeholder": "默认"},
+    {"key": "width", "label": "宽 (256-1920)", "type": "number", "min": 256, "max": 1920, "placeholder": "默认 832"},
+    {"key": "height", "label": "高 (256-1920)", "type": "number", "min": 256, "max": 1920, "placeholder": "默认 480"},
+    {"key": "frames", "label": "帧数 (9-481)", "type": "number", "min": 9, "max": 481, "placeholder": "默认 49"},
+    {"key": "fps", "label": "帧率 (1-60)", "type": "number", "min": 1, "max": 60, "placeholder": "默认 16"},
+    {"key": "quality", "label": "质量", "type": "select",
+     "options": [{"value": "standard", "label": "标准"}, {"value": "full", "label": "完整"}, {"value": "dfr", "label": "DFR"}]},
+    {"key": "motion_speed", "label": "运动速度 (≤1.0)", "type": "number", "max": 1.0, "placeholder": "默认 1.0"},
     {"key": "audio_prompt", "label": "音效描述", "type": "text", "placeholder": "可选"},
 ]
+
+
+def _nvai_error(d) -> str:
+    """把 NVAI 的 422 detail 校验错误转成可读文案，不再笼统报「未返回 job id」。"""
+    if not isinstance(d, dict):
+        return "提交失败：NVAI 响应异常"
+    if d.get("error"):
+        return str(d["error"])
+    detail = d.get("detail")
+    if isinstance(detail, list) and detail:
+        parts = []
+        for it in detail[:3]:
+            if isinstance(it, dict):
+                loc = ".".join(str(x) for x in (it.get("loc") or []) if x != "body")
+                parts.append(("%s: " % loc if loc else "") + str(it.get("msg") or it.get("type") or "校验失败"))
+        return "提交失败：" + "；".join(parts)
+    if isinstance(detail, str):
+        return "提交失败：" + detail
+    return "提交失败：NVAI 未返回 job id"
 
 # 能力注册表：id -> 前端按钮；endpoint 为 NVAI 相对路径；kind 决定结果节点类型
 CAPABILITIES = [
@@ -197,7 +217,7 @@ def _run_job(server, jid: str, cap: dict, payload: dict) -> None:
         d = _http_json(base + cap["endpoint"], "POST", payload, timeout=180)
         rid = d.get("job_id") or d.get("id") or d.get("task_id")
         if not rid:
-            raise RuntimeError(d.get("error") or "提交失败：NVAI 未返回 job id")
+            raise RuntimeError(_nvai_error(d))
         j["remote_job"] = str(rid)
         j["stage"] = "generate"
         deadline = time.time() + float(cap.get("timeout", 900))
