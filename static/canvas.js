@@ -42,6 +42,7 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   const byId = (id) => nodes.find(n => n.id === id);
+  const escapeXml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------------- 坐标 ---------------- */
   function screenToWorld(clientX, clientY) {
@@ -81,10 +82,14 @@
         const a = worldToScreen(f.x + f.w, f.y + f.h / 2);
         const b = worldToScreen(n.x, n.y + n.h / 2);
         const dx = Math.max(30, (b.x - a.x) * 0.5);
-        // 风格锚点的连线用赭石色，普通垫图连线保持靛蓝
-        const col = f._styleRef ? '163,74,26' : '24,95,165';
+        // 连线配色：角色锚点=金色，风格锚点=赭石，普通垫图=靛蓝
+        const col = f._role ? '191,149,32' : (f._styleRef ? '163,74,26' : '24,95,165');
         parts.push(`<path d="M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}" fill="none" stroke="rgba(${col},.55)" stroke-width="1.5" stroke-dasharray="5 4"/>`);
         parts.push(`<circle cx="${a.x}" cy="${a.y}" r="3" fill="rgb(${col})"/><circle cx="${b.x}" cy="${b.y}" r="3" fill="rgb(${col})"/>`);
+        if (f._role && f._role.identity) {
+          const mid = worldToScreen((f.x + f.w + n.x) / 2, (f.y + f.h / 2 + n.y + n.h / 2) / 2);
+          parts.push(`<text x="${mid.x}" y="${mid.y - 8}" text-anchor="middle" font-size="11" fill="#8a6d16" style="paint-order:stroke" stroke="rgba(255,254,250,.9)" stroke-width="3">🎯 ${escapeXml(f._role.identity)}</text>`);
+        }
       }
     }
     // 合成组配对线（⇄）：两张图「下一步要一起用来生成新图」，青玉色实线，成对只画一次
@@ -106,6 +111,45 @@
         parts.push(`<circle cx="${a.x}" cy="${a.y}" r="4" fill="#116e60"/><circle cx="${b.x}" cy="${b.y}" r="4" fill="#116e60"/>`);
         const mid = worldToScreen((left.x + left.w + right.x) / 2, (left.y + left.h / 2 + right.y + right.h / 2) / 2);
         parts.push(`<text x="${mid.x}" y="${mid.y - 8}" text-anchor="middle" font-size="12" fill="#116e60" style="paint-order:stroke" stroke="rgba(255,254,250,.9)" stroke-width="3">⇄ 合成组</text>`);
+      }
+    }
+    // C 层角色锚点来源：结果图 → 角色锚点，金色实线 + 🎯（结果回插画布的可视化关联）
+    const roleDrawn = {};
+    for (const n of nodes) {
+      if (!Array.isArray(n._roleFrom)) continue;
+      for (const rid of n._roleFrom) {
+        const key = rid + '#' + n.id;
+        if (roleDrawn[key]) continue;
+        roleDrawn[key] = true;
+        const f = byId(rid);
+        if (!f) continue;
+        const a = worldToScreen(f.x + f.w, f.y + f.h / 2);
+        const b = worldToScreen(n.x, n.y + n.h / 2);
+        const dx = Math.max(30, (b.x - a.x) * 0.5);
+        parts.push(`<path d="M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}" fill="none" stroke="rgba(191,149,32,.85)" stroke-width="2.5"/>`);
+        parts.push(`<circle cx="${a.x}" cy="${a.y}" r="4" fill="#bf9520"/><circle cx="${b.x}" cy="${b.y}" r="4" fill="#bf9520"/>`);
+        const mid = worldToScreen((f.x + f.w + n.x) / 2, (f.y + f.h / 2 + n.y + n.h / 2) / 2);
+        parts.push(`<text x="${mid.x}" y="${mid.y - 10}" text-anchor="middle" font-size="12" fill="#8a6d16" style="paint-order:stroke" stroke="rgba(255,254,250,.9)" stroke-width="3">🎯 身份锁定</text>`);
+      }
+    }
+    // 节点编辑器：有向流程边（上游 → 下游），紫色实线 + 箭头，避免与合成组混淆
+    const flowDrawn = {};
+    for (const n of nodes) {
+      if (!Array.isArray(n._flowIn)) continue;
+      for (const fid of n._flowIn) {
+        const key = fid + '>' + n.id;
+        if (flowDrawn[key]) continue;
+        flowDrawn[key] = true;
+        const f = byId(fid);
+        if (!f) continue;
+        const a = worldToScreen(f.x + f.w / 2, f.y + f.h);
+        const b = worldToScreen(n.x + n.w / 2, n.y);
+        const dy = Math.max(28, (b.y - a.y) * 0.5);
+        parts.push(`<path d="M ${a.x} ${a.y} C ${a.x} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}" fill="none" stroke="rgba(116,74,168,.8)" stroke-width="2"/>`);
+        // 箭头
+        const ah = 7;
+        parts.push(`<path d="M ${b.x - ah} ${b.y - ah} L ${b.x} ${b.y} L ${b.x + ah} ${b.y - ah}" fill="none" stroke="rgba(116,74,168,.9)" stroke-width="2"/>`);
+        parts.push(`<circle cx="${a.x}" cy="${a.y}" r="3.5" fill="#744aa8"/>`);
       }
     }
     linksEl.innerHTML = parts.join('');
@@ -183,6 +227,8 @@
         <img draggable="false" alt="">
         <div class="cv-nlabel"></div>
         <div class="cv-anchor-badge">✧ 风格锚点</div>
+        <div class="cv-role-badge">🎯 角色锚点</div>
+        <div class="cv-flow-badge">🔗 流程节点</div>
         <div class="cv-ref-badge">◈ 当前垫图</div>
         <div class="cv-pair-badge">⇄ 合成组</div>
         <div class="cv-resize" title="拖拽调整大小（Shift 锁比例）"></div>`;
@@ -214,8 +260,12 @@
       el.querySelector('img').title = n.label || '';
       el.querySelector('.cv-nlabel').textContent = n.label || '';
       el.classList.toggle('style-anchor', !!n._styleRef);
+      el.classList.toggle('role-anchor', !!n._role);
+      el.classList.toggle('flow-node', !!(n._flowIn && n._flowIn.length));
       el.classList.toggle('ref-current', !!refMarkPath && n.path === refMarkPath);
       el.classList.toggle('paired', partnersOf(n).length > 0);
+      const rb = el.querySelector('.cv-role-badge');
+      if (rb) rb.textContent = '🎯 ' + ((n._role && n._role.identity) || '角色锚点');
     }
   }
 
@@ -284,6 +334,7 @@
       label: opt.label || '正在出图…', status: 'running', percent: 0, stage: '排队中…',
     };
     if (Array.isArray(opt.from) && opt.from.length) node._from = opt.from.slice(0, 6);
+    if (Array.isArray(opt.roleFrom) && opt.roleFrom.length) node._roleFrom = opt.roleFrom.slice(0, 6);
     if (opt.meta) node._rawMeta = opt.meta;   // 主题/画风：resolvePlaceholder 时转存进 _gen
     if (opt.x == null) {
       const p = spawnPoint(node.w, node.h); node.x = p.x; node.y = p.y;
@@ -325,6 +376,7 @@
     const n = findPlaceholder(jobId);
     const pos = n ? { x: n.x, y: n.y, h: n.h } : null;
     const links = (n && Array.isArray(n._from)) ? n._from : null;
+    const roleLinks = (n && Array.isArray(n._roleFrom)) ? n._roleFrom : null;
     if (n) removeNodes([n.id], true);
     const list = files || [];
     if (!list.length) { drawMinimap(); return []; }
@@ -355,6 +407,13 @@
       nodes.push(node); syncNode(node); made.push(node);
     });
     if (links && made.length) made[0]._from = links;   // 成图继承占位的参考连线
+    // C 层：成图继承角色锚点来源（金色连线 + 🎯 标注），结果图与角色锚点自动关联
+    if (roleLinks && made.length) made[0]._roleFrom = roleLinks;
+    // 局部微调：patch 重绘结果继承 _patchOf（原图 + rect），供「贴回原图」
+    if (links && made.length) {
+      const src = byId(links[0]);
+      if (src && src._patchOf) made[0]._patchOf = { ...src._patchOf };
+    }
     drawLinks(); drawMinimap(); saveSoon();
     return made;
   }
@@ -387,7 +446,7 @@
 
   function updateSelectionUI() {
     const list = selectedNodes();
-    const detail = { count: list.length, nodes: list.map(n => ({ id: n.id, path: n.path, label: n.label, kind: n.kind, styleRef: !!n._styleRef, paired: partnersOf(n).length > 0, partners: partnersOf(n).slice(), hasGen: !!n._gen })) };
+    const detail = { count: list.length, nodes: list.map(n => ({ id: n.id, path: n.path, label: n.label, kind: n.kind, styleRef: !!n._styleRef, role: n._role || null, flowIn: (n._flowIn || []).slice(), patchOf: n._patchOf || null, localResult: !!n._localResult, paired: partnersOf(n).length > 0, partners: partnersOf(n).slice(), hasGen: !!n._gen })) };
     // 同时向 window 与 document 派发：监听端两版浏览器/加载顺序都覆盖，杜绝事件丢达
     window.dispatchEvent(new CustomEvent('ink:selection', { detail }));
     document.dispatchEvent(new CustomEvent('ink:selection', { detail }));
@@ -406,6 +465,76 @@
   function getStyleAnchors() {
     return nodes.filter(n => n.kind === 'image' && n._styleRef && n.path)
       .map(n => ({ id: n.id, path: n.path, src: n.src, label: n.label || '' }));
+  }
+
+  /* ---------------- C 层角色锚点：持久身份锁 + 结果回插 + 编辑式 prompt ----------------
+   * 与「风格锚点」不同：角色锚点钉的是「这是谁」（identity + signature），
+   * canvas 上任何就地生成都会把它作为 ABSOLUTE PRIORITY 身份锁注入 prompt。 */
+  function setRoleAnchor(id, role) {
+    const n = byId(id);
+    if (!n || n.kind !== 'image') return false;
+    pushUndo();
+    if (!role) {
+      n._role = undefined;                       // 解除
+    } else {
+      n._role = {
+        identity: String(role.identity || '').trim(),
+        signature: Array.isArray(role.signature) ? role.signature.map(s => String(s).trim()).filter(Boolean)
+          : String(role.signature || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean),
+        note: String(role.note || '').trim(),      // 编辑式 prompt 补充（可选）
+      };
+    }
+    syncNode(n); drawLinks(); saveSoon(); updateSelectionUI();
+    return !!n._role;
+  }
+  function getRoleAnchors() {
+    return nodes.filter(n => n.kind === 'image' && n._role && n.path)
+      .map(n => ({ id: n.id, path: n.path, src: n.src, label: n.label || '', role: n._role }));
+  }
+  function getRoleOf(id) {
+    const n = byId(id);
+    return (n && n._role) ? { ...n._role } : null;
+  }
+
+  /* ---------------- 节点编辑器：有向流程边（上游 → 下游）----------------
+   * 与「合成组」（无向配对）不同：flow 是有向的，上游节点的图作为下游生成的输入。 */
+  function linkFlow(fromId, toId) {
+    const a = byId(fromId), b = byId(toId);
+    if (!a || !b || a.id === b.id || a.kind !== 'image' || b.kind !== 'image') return false;
+    if (!a.path) return false;                    // 上游必须有真实图片
+    pushUndo();
+    const exists = Array.isArray(b._flowIn) && b._flowIn.includes(a.id);
+    if (exists) {
+      b._flowIn = b._flowIn.filter(x => x !== a.id);
+    } else {
+      if ((b._flowIn || []).length >= 6) return false;
+      b._flowIn = (b._flowIn || []).concat([a.id]);
+    }
+    if (!b._flowIn.length) b._flowIn = undefined;
+    syncNode(b); drawLinks(); saveSoon(); updateSelectionUI();
+    return !exists;
+  }
+  let flowPick = null;       // 流程连线引导：已选定的上游节点 id
+  function startFlowPick(id) {
+    const n = byId(id);
+    flowPick = (n && n.kind === 'image' && n.path) ? id : null;
+    for (const m of nodes) if (m.kind === 'image') { const el = els.get(m.id); if (el) el.classList.toggle('flow-pick', m.id === flowPick); }
+    return !!flowPick;
+  }
+  function cancelFlowPick() {
+    if (!flowPick) return;
+    flowPick = null;
+    for (const m of nodes) if (m.kind === 'image') { const el = els.get(m.id); if (el) el.classList.remove('flow-pick'); }
+  }
+  function getFlowInputs(nodeId) {
+    const n = byId(nodeId); if (!n || !Array.isArray(n._flowIn)) return [];
+    return n._flowIn.map(pid => {
+      const p = byId(pid);
+      return (p && p.kind === 'image' && p.path) ? { id: p.id, path: p.path, src: p.src, label: p.label || '' } : null;
+    }).filter(Boolean);
+  }
+  function getFlowOutgoing(nodeId) {
+    return nodes.filter(n => Array.isArray(n._flowIn) && n._flowIn.includes(nodeId)).map(n => n.id);
   }
 
   /* ---------------- 合成组：两张图配对，表示「下一步用这两张一起生成新图」 ---------------- */
@@ -635,12 +764,17 @@
     renderGridLayer();
   }
 
-  function startCrop(id) {
-    const n = byId(id); if (!n || n.kind !== 'image') return;
+  function startCrop(id, local) {
+    const n = byId(id); if (!n || n.kind !== 'image' || !n.path) return;
     closeEdit();
-    edit = { mode: 'crop', id, box: { x: n.x + n.w * 0.1, y: n.y + n.h * 0.1, w: n.w * 0.8, h: n.h * 0.8 } };
+    edit = { mode: 'crop', id, local: !!local,
+      box: local
+        ? { x: n.x + n.w * 0.25, y: n.y + n.h * 0.25, w: n.w * 0.5, h: n.h * 0.5 }
+        : { x: n.x + n.w * 0.1, y: n.y + n.h * 0.1, w: n.w * 0.8, h: n.h * 0.8 } };
     renderEditLayer();
-    editbar('✂ 裁剪：图内拖框或拖角调整', []);
+    editbar(local
+      ? '◐ 局部微调：框出要重绘的区域，确认后裁出小块 → 对它「就地生成」描述要改成什么 → 结果点「贴回原图」'
+      : '✂ 裁剪：图内拖框或拖角调整', []);
   }
   function startOutpaint(id) {
     const n = byId(id); if (!n || n.kind !== 'image') return;
@@ -779,6 +913,27 @@
     if (d.error) throw new Error(d.error);
     return d;
   }
+  // 局部微调：把重绘贴片羽化贴回原图区域（后端 Pillow 合成，不占 GPU）
+  async function pasteBackPatch(patchId, feather) {
+    const patch = byId(patchId);
+    if (!patch || !patch.path || !patch._patchOf) throw new Error('该图不是局部微调重绘结果');
+    const info = patch._patchOf;
+    const r = await fetch('/api/local-compose', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base: info.basePath, patch: patch.path, rect: info.rect,
+        feather: feather == null ? 0.12 : feather }),
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    const base = byId(info.baseId);
+    const made = addImageNode({ path: d.path, src: d.src, name: d.name,
+      label: (patch.label || '局部重绘') + '·贴回',
+      x: base ? base.x + base.w + 60 : undefined, y: base ? base.y : undefined,
+      w: base ? base.w : 320, h: base ? base.h : 440 });
+    if (made) { made._from = [info.baseId, patchId]; made._localResult = true; }
+    drawLinks(); saveSoon();
+    return made;
+  }
   function scaleFor(n, src) {
     // 世界 w → 原生像素的倍率（出图节点一般 1:x≈1.x，裁剪按原生像素保清）
     const nat = src.naturalWidth || n.w;
@@ -787,6 +942,7 @@
   async function applyEdit() {
     if (gridOp) return applyGrid();
     if (!edit) return;
+    const isLocal = !!edit.local;
     const n = byId(edit.id);
     if (!n || !n.src) { closeEdit(); return; }
     let im;
@@ -801,12 +957,23 @@
       cv.width = Math.min(sw, 4096); cv.height = Math.min(sh, 4096);
       cv.getContext('2d').drawImage(im, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
       let d;
-      try { d = await uploadCanvas(cv, 'crop_' + (n.label || 'image') + '.png'); }
+      try { d = await uploadCanvas(cv, (isLocal ? 'local_' : 'crop_') + (n.label || 'image') + '.png'); }
       catch (e) { flashEditError('上传失败：' + e.message); return; }
       const made = addImageNode({ path: d.path, label: d.name, x: n.x + n.w + 60, y: n.y, w: Math.max(160, b.w), h: Math.max(160, b.h) });
-      if (made) made._from = [n.id];   // 记住来源，连线可见
+      if (made) {
+        made._from = [n.id];   // 记住来源，连线可见
+        if (isLocal) {
+          // 局部微调 patch：记下原图id + 原生像素 rect，供重绘后贴回
+          made._patchOf = { baseId: n.id, basePath: n.path,
+            rect: { x: sx, y: sy, w: Math.min(sw, 4096), h: Math.min(sh, 4096) } };
+        }
+      }
       drawLinks();
       closeEdit();
+      if (isLocal && made) {
+        // 自动打开这个 patch 的就地生成卡片，用户直接描述要改成什么
+        window.dispatchEvent(new CustomEvent('ink:nodeclick', { detail: { kind: 'image', id: made.id } }));
+      }
     } else {
       // 扩图：按原生像素合成，长边 ≤4096（学习 Infinite-Canvas 的 ≤4K + 空白填白做法）
       const b = edit.box;
@@ -1184,9 +1351,13 @@
         w: Math.round(n.w), h: Math.round(n.h), src: n.src, path: n.path,
         label: n.label, status: n.status, percent: n.percent, stage: n.stage, jobId: n.jobId,
         from: Array.isArray(n._from) ? n._from : undefined,
+        roleFrom: Array.isArray(n._roleFrom) && n._roleFrom.length ? n._roleFrom : undefined,
         styleRef: n._styleRef || undefined,
+        role: n._role || undefined,
+        flowIn: Array.isArray(n._flowIn) && n._flowIn.length ? n._flowIn : undefined,
         pair: Array.isArray(n._pair) && n._pair.length ? n._pair : undefined,
         outpaint: n._outpaint || undefined,
+        patchOf: n._patchOf || undefined,
         ext: n._ext || undefined,
         srcPath: n._srcPath || undefined,
         gen: n._gen || undefined,
@@ -1212,9 +1383,17 @@
       const norm = (n) => ({
         ...n,
         _from: Array.isArray(n.from) ? n.from : undefined,
+        _roleFrom: Array.isArray(n.roleFrom) && n.roleFrom.length ? n.roleFrom : undefined,
         _styleRef: !!n.styleRef,
+        _role: n.role ? {
+          identity: String(n.role.identity || ''),
+          signature: Array.isArray(n.role.signature) ? n.role.signature : [],
+          note: String(n.role.note || ''),
+        } : undefined,
+        _flowIn: Array.isArray(n.flowIn) && n.flowIn.length ? n.flowIn : undefined,
         _pair: Array.isArray(n.pair) && n.pair.length ? n.pair : undefined,
         _outpaint: !!n.outpaint,
+        _patchOf: n.patchOf || undefined,
         _ext: n.ext || undefined,
         _srcPath: n.srcPath || undefined,
         _gen: n.gen || undefined,
@@ -1375,6 +1554,11 @@
     boardSize() { const r = board.getBoundingClientRect(); return { w: r.width, h: r.height }; },
     // 风格锚点：标记/取消标记、列出全部锚点（composer 自动并入合成）
     toggleStyleAnchor, getStyleAnchors,
+    // C 层角色锚点：设置/解除（identity+signature+note）、列出全部、查单节点
+    setRoleAnchor, getRoleAnchors, getRoleOf,
+    // 节点编辑器：有向流程边（上游→下游）、连/断、引导模式、查上下游
+    linkFlow, startFlowPick, cancelFlowPick, flowPickActive: () => flowPick,
+    getFlowInputs, getFlowOutgoing,
     // 合成组：两张图配对/解除配对、查某节点的伙伴（生成时并入 extra_refs）
     linkPair, getPartnersOf,
     // 配对引导模式：先定第一张，再点第二张自动连线
@@ -1387,8 +1571,10 @@
     },
     // 「当前垫图」徽标：工作台上传或画布「设为垫图」时同步
     setRefMarker,
-    // 图片编辑族（裁剪/宫格/扩图）：app.js 节点条按钮调用
-    startCrop, startOutpaint, startGrid,
+    // 图片编辑族（裁剪/宫格/扩图/局部微调）：app.js 节点条按钮调用
+    startCrop, startOutpaint, startGrid, startLocal: (id) => startCrop(id, true),
+    pasteBackPatch,
+    hasPatchOf: (id) => { const n = byId(id); return !!(n && n._patchOf); },
     cancelEdit: closeEdit,
     editActive: () => (edit ? edit.mode : (gridOp ? 'grid' : null)),
     // 合并为新图：多选图片按画布排布合成一张新图（app.js 节点条按钮调用）

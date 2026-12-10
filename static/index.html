@@ -186,10 +186,13 @@
       <span id="cvSelCount">已选 1 个</span>
       <button id="cvCompose" title="以这张图为参考，就地文生图/图生图">✦ 就地生成</button>
       <button id="cvAnchorBtn" title="把这张图定义为风格锚点：之后画布上任何就地生成都会自动把它作为绘画风格参考一起合成">✧ 风格锚点</button>
+      <button id="cvRoleBtn" title="C 层角色锚点：给这张图钉上「角色身份 + 标志特征」，之后画布上任何就地生成都会把它作为最高优先级身份锁注入 prompt，结果图自动回插画布并金色连线标注来源">🎯 角色锚点</button>
+      <button id="cvFlowBtn" title="节点编辑器：先点这张图作为上游，再点另一张图作为下游，建立 🔗 有向流程边。下游图就地生成时，上游图自动作为输入垫图；再点一次解除">🔗 连流程</button>
       <button id="cvPairBtn" title="合成组：选中 1 张后点击本按钮，再点另一张图即可完成 ⇄ 连线（也可 Shift 加选两张后直接配对）。配对后两张图之间出现 ⇄ 配对线，生成新图时两张一起参与合成；已配对再点一次解除">⇄ 合成组</button>
       <button id="cvSetRef" title="把选中图片设为本次生成的垫图">◈ 设为垫图</button>
       <button id="cvMerge" type="button" title="合并为新图：① Shift 点选或多选 2 张以上图片 ② 在画布上把它们拖摆成想要的拼贴布局（摆放位置=拼合位置）③ 点本按钮 → 按原生像素合成一张新 PNG。切分后已自动全选所有块，直接拖动摆位即可">▣ 合并为新图</button>
-      <button id="cvMore" title="更多操作：裁剪 / 切分（自由加线） / 扩图 / 再次运行 / 复制 Prompt">⋯ 更多</button>
+      <button id="cvPasteBack" type="button" hidden title="局部微调专用：把这张重绘结果羽化贴回原图区域（选中局部重绘结果时出现）">◐ 贴回原图</button>
+      <button id="cvMore" title="更多操作：裁剪 / 切分（自由加线） / 扩图 / 局部微调 / 再次运行 / 复制 Prompt">⋯ 更多</button>
       <button id="cvDown" title="下载选中图片">⬇ 下载</button>
       <button id="cvDup" title="复制（Ctrl+D）">⧉ 复制</button>
       <button id="cvDel" class="danger" title="删除（Delete）">✕ 删除</button>
@@ -200,10 +203,30 @@
       <button id="cvCrop" type="button" title="在图上拖拽选框，确认后裁出新图片节点">✂ 裁剪</button>
       <button id="cvGrid" type="button" title="把图切成块，每块自动落盘成独立图片节点：宫格预设起手，＋竖线/＋横线自由细拆某一块，点线选中可删">▦ 切分（自由加线）</button>
       <button id="cvOut" type="button" title="向外拖拽图片边界，空白自动填白并开生成卡片续画（≤4K）">⛶ 扩图续画</button>
+      <button id="cvLocal" type="button" title="局部微调：在图上框出要改的区域，用图生图重绘该区域后羽化贴回原图。NVAI 无原生 inpaint，故走裁剪重绘+本地合成">◐ 局部微调</button>
       <div class="cv-more-sep"></div>
       <button id="cvRerun" type="button" title="按这张图当初的 Prompt、画风、模式、强度原样再生成一次">↻ 再次运行</button>
       <button id="cvCopyPrompt" type="button" title="复制这张图当初的完整 Prompt 到剪贴板">⧉ 复制 Prompt</button>
       <div class="cv-more-note" id="cvMoreMeta">这张图还没有记录生成参数（旧图或上传图）</div>
+    </div>
+
+    <!-- 角色锚点编辑弹窗（C 层：持久身份锁 + 编辑式 prompt） -->
+    <div class="cv-role-pop" id="cvRolePop" hidden>
+      <div class="cv-role-pop-head">🎯 角色锚点 <button id="cvRoleClose" type="button" title="关闭">✕</button></div>
+      <div class="cv-role-pop-tip">钉住「这是谁」：画布上任何就地生成都会把身份锁注入 prompt，结果图自动回插画布。留空身份即解除锚点。</div>
+      <label>角色身份 <small>（中文名 / 英文名，AI 认不出可手填）</small>
+        <input type="text" id="cvRoleIdentity" placeholder="例如：蒙奇·D·路飞 / Monkey D. Luffy">
+      </label>
+      <label>标志特征 <small>（发型/帽子/衣服/伤疤等，用顿号分隔）</small>
+        <input type="text" id="cvRoleSig" placeholder="例如：白色蓬松卷发、无草帽、左脸颊伤疤、白色开襟背心">
+      </label>
+      <label>补充指令 <small>（可选，编辑式 prompt 追加）</small>
+        <input type="text" id="cvRoleNote" placeholder="例如：保持年龄感与神态，不要现代服饰">
+      </label>
+      <div class="cv-role-pop-actions">
+        <button id="cvRoleClear" type="button" class="ghost">解除锚点</button>
+        <button id="cvRoleSave" type="button" class="primary">保存锚点</button>
+      </div>
     </div>
 
     <canvas class="cv-minimap" id="cvMinimap" width="200" height="140" title="小地图：点击跳转"></canvas>

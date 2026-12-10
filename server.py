@@ -32,7 +32,7 @@ from urllib.parse import urlparse, parse_qs
 
 try:
     # 线稿保形：用 Pillow 在本地即时抽取结构线稿（exe 已内置，源码运行需 pip install pillow）
-    from PIL import Image, ImageFilter, ImageOps
+    from PIL import Image, ImageFilter, ImageOps, ImageDraw
     HAS_PIL = True
 except Exception:
     HAS_PIL = False
@@ -230,6 +230,45 @@ def file_fingerprint(path: str) -> str:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
     except Exception:
         return "unreadable"
+
+
+def local_compose(base_path: str, patch_path: str, rect: dict, feather: float = 0.12) -> Path:
+    """局部微调（C 层）：把重绘贴片羽化贴回原图指定区域，输出新 PNG。
+
+    NVAI 没有原生 inpaint 端点，因此局部微调走「裁剪该区域 → 图生图重绘 → 本地羽化贴回」。
+    贴片会按 rect 缩放，边缘用椭圆渐变蒙版羽化，避免硬边；原图区域外像素完全不动。
+
+    rect 用原图原生像素坐标 {x, y, w, h}；feather 为羽化占短边的比例（0~0.45）。
+    """
+    if not HAS_PIL:
+        raise RuntimeError("Pillow 未安装，无法做局部合成（源码运行请 pip install pillow）")
+    base = Image.open(base_path).convert("RGB")
+    patch = Image.open(patch_path).convert("RGB")
+    try:
+        x = int(rect.get("x", 0)); y = int(rect.get("y", 0))
+        w = int(rect.get("w", 0)); h = int(rect.get("h", 0))
+    except Exception:
+        raise ValueError("rect 坐标非法")
+    if w <= 0 or h <= 0:
+        raise ValueError("rect 宽高必须为正")
+    # 裁剪到原图范围内（允许部分越界，落盘仍保持原图尺寸）
+    x = max(0, x); y = max(0, y)
+    w = min(w, base.width - x); h = min(h, base.height - y)
+    if w <= 0 or h <= 0:
+        raise ValueError("rect 超出原图范围")
+    patch = patch.resize((w, h), Image.LANCZOS)
+    # 羽化蒙版：椭圆渐变，中心不透明、边缘渐隐，softness 取短边比例
+    f = max(0.0, min(0.45, float(feather)))
+    mask = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(mask)
+    inset_x = int(w * f); inset_y = int(h * f)
+    d.ellipse((inset_x, inset_y, w - inset_x, h - inset_y), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=max(2, int(min(w, h) * f * 0.6))))
+    out = base.copy()
+    out.paste(patch, (x, y), mask)
+    dst = OUTPUT / ("local_" + uuid.uuid4().hex[:12] + ".png")
+    out.save(dst, "PNG")
+    return dst
 
 
 STRUCTURE_LOCK_CLAUSE = (
@@ -2045,6 +2084,23 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"path": str(p), "name": name,
                             "bytes": len(data), "ext": ext,
                             "magic": data[:8].hex()})
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
+            return
+
+        if path == "/api/local-compose":
+            # 局部微调：把重绘贴片羽化贴回原图区域，纯本地 Pillow 运算，不占 GPU。
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                base_path = str(body.get("base") or "")
+                patch_path = str(body.get("patch") or "")
+                rect = body.get("rect") or {}
+                feather = body.get("feather", 0.12)
+                if not base_path or not patch_path or not Path(base_path).exists() or not Path(patch_path).exists():
+                    raise ValueError("原图或贴片路径不存在")
+                dst = local_compose(base_path, patch_path, rect, feather)
+                self._json({"path": str(dst), "name": dst.name,
+                            "src": "/output/" + dst.name, "bytes": dst.stat().st_size})
             except Exception as e:
                 self._json({"error": str(e)}, 400)
             return

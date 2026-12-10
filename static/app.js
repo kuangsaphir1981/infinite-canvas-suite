@@ -967,6 +967,17 @@ function bindCanvasEvents() {
     anchorBtn.disabled = !oneImage;
     anchorBtn.classList.toggle('on', oneImage && !!canvasSel[0].styleRef);
     anchorBtn.textContent = oneImage && canvasSel[0].styleRef ? '✧ 已锚定' : '✧ 风格锚点';
+    // C 层角色锚点按钮态
+    const roleBtn = $('cvRoleBtn');
+    roleBtn.disabled = !oneImage;
+    roleBtn.classList.toggle('on', oneImage && !!canvasSel[0].role);
+    roleBtn.textContent = oneImage && canvasSel[0].role ? '🎯 已钉' : '🎯 角色锚点';
+    // 节点编辑器流程按钮态（上游已选时在引导）
+    const flowBtn = $('cvFlowBtn');
+    flowBtn.classList.toggle('on', !!(window.InkCanvas && InkCanvas.flowPickActive()));
+    // 局部微调贴回：选中图带 patchOf（重绘结果）时显示
+    const pb = $('cvPasteBack');
+    pb.hidden = !(oneImage && canvasSel[0].patchOf);
     refreshPairBtn();
     $('cvSetRef').title = oneImage
       ? '把这张图设为本次生成的垫图（切换到它并沿用当前垫图模式）'
@@ -1021,7 +1032,7 @@ function bindCanvasEvents() {
     if (!pop.hidden) { pop.hidden = true; return; }
     const n = canvasSel[0];
     const full = !!(n && n.kind === 'image' && n.path);
-    ['cvCrop', 'cvGrid', 'cvOut'].forEach(id => { $(id).disabled = !full; });
+    ['cvCrop', 'cvGrid', 'cvOut', 'cvLocal'].forEach(id => { $(id).disabled = !full; });
     const hasGen = !!(full && InkCanvas.nodeById && (InkCanvas.nodeById(n.id) || {})._gen);
     $('cvRerun').disabled = !hasGen;
     $('cvCopyPrompt').disabled = !hasGen;
@@ -1055,6 +1066,20 @@ function bindCanvasEvents() {
   $('cvOut').addEventListener('click', () => {
     const n = canvasSel[0]; hideMorePop();
     if (n && n.kind === 'image') InkCanvas.startOutpaint(n.id);
+  });
+  $('cvLocal').addEventListener('click', () => {
+    const n = canvasSel[0]; hideMorePop();
+    if (n && n.kind === 'image') InkCanvas.startLocal(n.id);
+  });
+  // 局部微调贴回：把重绘结果羽化贴回原图
+  $('cvPasteBack').addEventListener('click', async () => {
+    const n = canvasSel[0];
+    if (!n || !n.patchOf || !window.InkCanvas) return;
+    setGenHint('正在把重绘结果羽化贴回原图…');
+    try {
+      const made = await InkCanvas.pasteBackPatch(n.id);
+      setGenHint(made ? '◐ 已贴回原图：新图落在原图右侧，金色连线标注来源' : '贴回失败');
+    } catch (e) { setGenHint('贴回失败：' + e.message); }
   });
   $('cvRerun').addEventListener('click', () => {
     const n = canvasSel[0]; hideMorePop();
@@ -1172,9 +1197,68 @@ function bindCanvasEvents() {
       return;
     }
   });
+  /* ---- C 层角色锚点：打开编辑弹窗（读现有值） ---- */
+  function openRolePop() {
+    if (!window.InkCanvas) return;
+    const imgSel = canvasSel.filter(s => s.kind === 'image' && s.path);
+    if (imgSel.length !== 1) return alert('请先选中一张图片，再设置角色锚点');
+    roleTargetId = imgSel[0].id;
+    const cur = InkCanvas.getRoleOf(roleTargetId) || {};
+    $('cvRoleIdentity').value = cur.identity || '';
+    $('cvRoleSig').value = (cur.signature || []).join('、');
+    $('cvRoleNote').value = cur.note || '';
+    $('cvRolePop').hidden = false;
+  }
+  let roleTargetId = null;
+  $('cvRoleBtn').addEventListener('click', openRolePop);
+  $('cvRoleClose').addEventListener('click', () => { $('cvRolePop').hidden = true; });
+  $('cvRoleSave').addEventListener('click', () => {
+    if (!roleTargetId || !window.InkCanvas) return;
+    const identity = $('cvRoleIdentity').value.trim();
+    const signature = $('cvRoleSig').value.trim();
+    const note = $('cvRoleNote').value.trim();
+    if (!identity) return alert('角色身份不能为空；要解除锚点请点「解除锚点」');
+    InkCanvas.setRoleAnchor(roleTargetId, { identity, signature, note });
+    $('cvRolePop').hidden = true;
+    $('cvGenHint').textContent = '🎯 角色锚点已钉住：' + identity + '，之后就地生成会自动锁定身份，结果图回插画布';
+  });
+  $('cvRoleClear').addEventListener('click', () => {
+    if (!roleTargetId || !window.InkCanvas) return;
+    InkCanvas.setRoleAnchor(roleTargetId, null);
+    $('cvRolePop').hidden = true;
+    $('cvGenHint').textContent = '已解除该图的角色锚点';
+  });
+
+  /* ---- 节点编辑器：流程连线（先选上游，再点下游） ---- */
+  $('cvFlowBtn').addEventListener('click', () => {
+    if (!window.InkCanvas) return;
+    const picking = InkCanvas.flowPickActive();
+    const imgSel = canvasSel.filter(s => s.kind === 'image' && s.path);
+    if (picking) { InkCanvas.cancelFlowPick(); $('cvGenHint').textContent = '已退出流程连线引导'; InkCanvas.refreshSelection(); return; }
+    if (imgSel.length !== 1) return alert('流程连线：请只选中一张图作为上游，再点「🔗 连流程」，然后点击下游图');
+    if (InkCanvas.startFlowPick(imgSel[0].id)) {
+      $('cvGenHint').textContent = '流程引导：已选定上游图，现在点击画布上另一张图作为下游（下游生成时会自动把它当输入垫图）；按 Esc 或再点本按钮取消';
+      InkCanvas.refreshSelection();
+    }
+  });
+
   function handleNodeClick(e) {
     const d = e.detail || {};
     if (!window.InkCanvas) return;
+    // 流程引导优先：点击另一张图即建立有向边
+    const flowPick = InkCanvas.flowPickActive();
+    if (flowPick && d.kind === 'image' && d.id !== flowPick) {
+      const linked = InkCanvas.linkFlow(flowPick, d.id);
+      InkCanvas.cancelFlowPick();
+      $('cvGenHint').textContent = linked
+        ? '🔗 流程边已建立：下游图生成时会自动把上游图作为输入垫图'
+        : '流程边已解除（或该下游输入已达上限）';
+      return;
+    }
+    if (flowPick && d.kind === 'image' && d.id === flowPick) {
+      $('cvGenHint').textContent = '流程引导：请点击另一张图作为下游';
+      return;
+    }
     const picking = InkCanvas.pairPickActive();
     if (picking && d.kind === 'image' && d.id !== picking) {
       // 配对引导中点击另一张图：直接完成连线，不打开就地生成卡片
@@ -1238,6 +1322,8 @@ function bindCanvasEvents() {
     // 两种情况都不该连带收 composer：①刚被 canvas.js 收掉（标记）②输入框里按 Esc（canvas.js 跳过，状态还在）
     if (e._inkEditClosed) return;
     if (window.InkCanvas && InkCanvas.editActive && InkCanvas.editActive()) return;
+    if (!$('cvRolePop').hidden) { $('cvRolePop').hidden = true; return; }
+    if (window.InkCanvas && InkCanvas.flowPickActive && InkCanvas.flowPickActive()) { InkCanvas.cancelFlowPick(); InkCanvas.refreshSelection(); $('cvGenHint').textContent = '已退出流程连线引导'; return; }
     const tp = $('cvCompTplPanel');
     if (tp && !tp.hidden) { tp.hidden = true; positionComposer(); return; }
     if (!($('cvMorePop') || {}).hidden) { hideMorePop(); return; }
@@ -1289,6 +1375,24 @@ function openComposer(nodeId, opt) {
     (window.InkCanvas && InkCanvas.getPartnersOf(nodeId) || []).forEach(p => {
       if (p.id !== nodeId && !comp.refs.some(r => r.nodeId === p.id) && comp.refs.length < 6) {
         comp.refs.push({ nodeId: p.id, path: p.path, src: p.src, label: p.label });
+      }
+    });
+    // 节点编辑器：流程上游节点自动并入（有向边 = 用户已声明「上游是下游的输入」）
+    (window.InkCanvas && InkCanvas.getFlowInputs(nodeId) || []).forEach(p => {
+      if (p.id !== nodeId && !comp.refs.some(r => r.nodeId === p.id) && comp.refs.length < 6) {
+        comp.refs.push({ nodeId: p.id, path: p.path, src: p.src, label: p.label, flow: true });
+      }
+    });
+  }
+  // C 层角色锚点：本图自身 + 画布全局角色锚点，去重后带入 prompt 身份锁
+  comp.roles = [];
+  if (window.InkCanvas) {
+    const seenRole = new Set();
+    const own = InkCanvas.getRoleOf(nodeId);
+    if (own && own.identity) { comp.roles.push({ ...own, id: nodeId }); seenRole.add(own.identity); }
+    (InkCanvas.getRoleAnchors() || []).forEach(a => {
+      if (a.role && a.role.identity && !seenRole.has(a.role.identity)) {
+        comp.roles.push(a.role); seenRole.add(a.role.identity);
       }
     });
   }
@@ -1698,6 +1802,7 @@ async function composerGenerate() {
       x: anchor ? anchor.x + anchorW + 90 : undefined,
       y: anchor ? anchor.y : undefined,
       from: fromIds,
+      roleFrom: (comp.roles || []).map(r => r.id).filter(Boolean),   // C 层：结果图回插时关联角色锚点
       meta: { theme: themeThis, style: styleNum, from: 'composer' },   // 再次运行原材料
     });
     try {
@@ -1778,17 +1883,26 @@ function runComposerPrompt(kind, modeEff, hasRefs, themeOverride) {
   // themeOverride：循环出图传入本轮替换后的主题（缺省用输入框现值）
   const theme2 = (themeOverride != null ? themeOverride : $('cvCompTheme').value.trim());
   const denoise2 = parseFloat($('cvCompDenoise').value);
+  // C 层角色锚点：把画布上钉住的角色身份/标志注入 prompt 身份锁（后端 llm/template 均已支持）
+  const roles = (comp.roles || []);
+  const identity2 = roles.map(r => r.identity).filter(Boolean).join(' / ');
+  const signature2 = [];
+  const noteBits = [];
+  roles.forEach(r => {
+    (r.signature || []).forEach(s => { if (s && signature2.indexOf(s) < 0) signature2.push(s); });
+    if (r.note) noteBits.push(r.note);
+  });
   return (async () => {
     const d = await api('/api/prompt', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         style: $('cvCompStyle').value,
         theme: theme2 || (hasRefs ? '根据上传的参考图创作一幅画' : ''),
-        extra: '', ratio: $('cvCompRatio').value,
+        extra: noteBits.join('；'), ratio: $('cvCompRatio').value,
         reference: modeEff !== 'none' && hasRefs,
         ref_mode: modeEff, denoise: denoise2,
         mode: kind,
-        identity: '', signature: [],
+        identity: identity2, signature: signature2,
       }),
     });
     if (d.error) throw new Error(d.error);
