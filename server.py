@@ -25,6 +25,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+import lifecycle
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -1465,9 +1466,13 @@ def run_nvai_job(job_id: str, cfg: dict, payload: dict) -> None:
 # ---------------------------------------------------------------- 防卡死看门狗
 
 def watchdog_loop() -> None:
-    """每 2 秒检查一次：阶段无进展 / prompt 超时 -> 自动判错并取消远端任务。"""
-    while True:
-        time.sleep(2)
+    """每 2 秒检查一次：阶段无进展 / prompt 超时 -> 自动判错并取消远端任务。
+
+    关闭时经 lifecycle.SHUTDOWN 立即唤醒并退出，不再被强杀。
+    """
+    while not lifecycle.requested():
+        if lifecycle.wait(2):
+            break
         try:
             cfg = load_config()
             if not cfg.get("watchdog_enabled", True):
@@ -1840,6 +1845,17 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             return
+        # 首启向导：内嵌网页 + 只读环境探测（异常隔离，绝不影响画图通道）
+        if path in ("/setup", "/setup/") or path.startswith("/setup/") or path.startswith("/api/setup"):
+            try:
+                import setup_wizard as _setup
+                _setup.handle_setup(self, u, is_post=False, server=sys.modules[__name__])
+            except Exception as _e:
+                try:
+                    self._json({"error": "setup module error: %s" % _e}, 500)
+                except Exception:
+                    pass
+            return
         if path == "/":
             self._file(STATIC / "index.html", "text/html")
         elif path in ("/app.js", "/style.css", "/canvas.js"):
@@ -1972,6 +1988,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as _e:
                 try:
                     self._json({"error": "media module error: %s" % _e}, 500)
+                except Exception:
+                    pass
+            return
+
+        if path.startswith("/api/setup"):
+            try:
+                import setup_wizard as _setup
+                _setup.handle_setup(self, u, raw=raw, is_post=True, server=sys.modules[__name__])
+            except Exception as _e:
+                try:
+                    self._json({"error": "setup module error: %s" % _e}, 500)
                 except Exception:
                     pass
             return
@@ -2212,19 +2239,46 @@ def main() -> None:
         ok, msg = start_strata_if_needed()
         print(f"[init] Strata: {ok} ({msg})")
 
+    # 先装关闭信号，保证 boot / watchdog 阶段收到信号也能干净退出
+    lifecycle.install_handlers()
     threading.Thread(target=boot, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
 
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"画图无限画布 running at http://127.0.0.1:{PORT}")
-    print("浏览器将自动打开；关闭此窗口即停止服务。")
-    threading.Thread(target=lambda: (time.sleep(1), subprocess.run(
-        ["cmd", "/c", "start", "", f"http://127.0.0.1:{PORT}"],
-        shell=False)), daemon=True).start()
     try:
-        srv.serve_forever()
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as e:
+        print(f"[启动失败] 端口 {PORT} 无法绑定：{e}")
+        print("处理：关闭占用该端口的程序，或设环境变量 INK_WORKBENCH_PORT 换端口。")
+        return
+
+    srv.daemon_threads = True           # 请求线程随主进程退出，不阻塞关闭
+    srv.allow_reuse_address = True      # 端口可立即复用，避开 TIME_WAIT
+    lifecycle.attach_server(srv)
+    lifecycle.register_cleanup("监听端口", lifecycle.close_server)
+
+    print(f"画图无限画布 running at http://127.0.0.1:{PORT}")
+    if os.environ.get("INK_NO_BROWSER") == "1":
+        print("浏览器自动打开已禁用（INK_NO_BROWSER=1）。")
+    else:
+        print("浏览器将自动打开；关闭此窗口即停止服务。")
+        threading.Thread(target=lambda: (time.sleep(1), subprocess.run(
+            ["cmd", "/c", "start", "", f"http://127.0.0.1:{PORT}"],
+            shell=False)), daemon=True).start()
+
+    # 若 boot 阶段已收到关闭信号，不进入循环
+    if lifecycle.requested():
+        lifecycle.cleanup_all()
+        return
+
+    try:
+        srv.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        pass
+        lifecycle.request_shutdown("Ctrl+C")
+    finally:
+        # 主循环已退出：只置位事件（不再唤醒 server，避免 shutdown 等待）
+        lifecycle.set_closed()
+        done = lifecycle.cleanup_all()
+        print("[shutdown] 已释放资源：" + ("、".join(done) if done else "无"), flush=True)
 
 
 if __name__ == "__main__":

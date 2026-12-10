@@ -47,6 +47,43 @@
     drag = { type: 'node', node: n, sx: e.clientX, sy: e.clientY, ox: n.x, oy: n.y };
   }
 
+  // 音频波形：Web Audio 解码后画降采样包络；失败静默降级（audio 控件照常可播）
+  function drawWave(cv, audio, url, n) {
+    try {
+      var W = Math.max(1, cv.clientWidth || n.w || 260), H = 44;
+      cv.width = W * 2; cv.height = H * 2;
+      var ctx = cv.getContext('2d');
+      ctx.scale(2, 2);
+      ctx.fillStyle = '#100e0b'; ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = '#3a3226'; ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+      fetch(url).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) throw new Error('no WebAudio');
+        var ac = new AC();
+        return ac.decodeAudioData(buf).then(function (dec) {
+          var ch = dec.getChannelData(0);
+          var N = 160, step = Math.max(1, Math.floor(ch.length / N)), vals = [];
+          for (var i = 0; i < N; i++) {
+            var s = 0, c = 0;
+            for (var j = i * step; j < Math.min((i + 1) * step, ch.length); j++) { s += Math.abs(ch[j]); c++; }
+            vals.push(c ? s / c : 0);
+          }
+          var mx = Math.max.apply(null, vals) || 1;
+          ctx.strokeStyle = '#d9955c'; ctx.lineWidth = 1.5; ctx.beginPath();
+          for (var i = 0; i < N; i++) {
+            var x = i / (N - 1) * W, y = H / 2 - vals[i] / mx * (H / 2 - 4);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ac.close();
+        });
+      }).catch(function () {
+        ctx.fillStyle = '#6b6154'; ctx.font = '11px sans-serif';
+        ctx.fillText('波形不可用（仍可播放）', 8, H / 2 + 4);
+      });
+    } catch (e) { /* 波形仅装饰，失败不影响播放 */ }
+  }
+
   function renderNode(n) {
     var el = document.createElement('div');
     el.className = 'node ' + n.kind + (sel.has(n.id) ? ' sel' : '');
@@ -78,7 +115,11 @@
       };
       body.appendChild(fb);
     } else if (n.kind === 'audio') {
-      var a = document.createElement('audio'); a.src = src(n); a.controls = true; body.appendChild(a);
+      var a = document.createElement('audio'); a.src = src(n); a.controls = true; a.preload = 'metadata'; body.appendChild(a);
+      var cv = document.createElement('canvas');
+      cv.className = 'wave';
+      body.appendChild(cv);
+      a.addEventListener('loadedmetadata', function () { drawWave(cv, a, src(n), n); });
     } else if (n.kind === 'mesh') {
       body.innerHTML = '<div class="mesh-ph">▦ 3D 模型<br><small>' + esc((n.path || '').split(/[\\/]/).pop()) + '</small></div>';
     } else {
@@ -206,7 +247,7 @@
     box.innerHTML = '';
     (c.form || []).forEach(function (f) {
       var lab = document.createElement('label');
-      if (f.type === 'text') lab.className = 'wide';
+      if (f.wide || f.type === 'text') lab.className = 'wide';
       lab.textContent = f.label;
       var inp;
       if (f.type === 'select') {
@@ -227,8 +268,10 @@
       lab.appendChild(inp);
       box.appendChild(lab);
     });
-    $('compFile').accept = c.accept === 'video' ? 'video/*' : 'image/*';
-    $('compFileLabel').textContent = c.accept === 'video' ? '视频文件（可选）' : (c.needs_input ? '参考图（可选）' : '附加参考（可选）');
+    $('compFile').accept = c.accept === 'video' ? 'video/*' : (c.accept === 'audio' ? 'audio/*' : 'image/*');
+    $('compFileLabel').textContent = c.accept === 'video' ? '视频文件（可选）'
+      : (c.accept === 'audio' ? '声音参考（可选，声音克隆）'
+      : (c.needs_input ? '参考图（可选）' : '附加参考（可选）'));
     $('compPrompt').placeholder = c.shared ? '语音合成填要念的文本；音频填风格/音效描述…' : '描述你想要的内容…';
     $('composer').classList.remove('hidden');
     $('compPrompt').focus();

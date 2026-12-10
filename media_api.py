@@ -19,6 +19,7 @@ import time
 import uuid
 import urllib.request
 import urllib.error
+import lifecycle
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -34,6 +35,41 @@ _VIDEO_FORM = [
     {"key": "motion_speed", "label": "运动速度 (≤1.0)", "type": "number", "max": 1.0, "placeholder": "默认 1.0"},
     {"key": "audio_prompt", "label": "音效描述", "type": "text", "placeholder": "可选"},
 ]
+
+# 语音合成参数表单（对齐 GenerateSpeechRequest）
+_SPEECH_LANGS = [{"value": x, "label": x} for x in
+                 ("auto", "de", "en", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko")]
+_SPEECH_FORM = [
+    {"key": "voice", "label": "音色", "type": "text", "placeholder": "留空用默认"},
+    {"key": "language", "label": "语言", "type": "select", "options": _SPEECH_LANGS},
+    {"key": "voice_text", "label": "声音参考文本", "type": "text", "wide": True, "placeholder": "可选，声音克隆用"},
+    {"key": "model_id", "label": "模型", "type": "text", "placeholder": "留空用默认"},
+    {"key": "seed", "label": "随机种子", "type": "number", "placeholder": "可选"},
+]
+
+# 文生音乐/音效参数表单（对齐 GenerateAudioRequest）
+_AUDIO_SIGS = [{"value": x, "label": x + "/4"} for x in ("2", "3", "4", "6")]
+_AUDIO_KEYS = [{"value": "%s %s" % (n, m), "label": "%s %s" % (n, m)}
+               for n in ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+               for m in ("major", "minor")]
+_AUDIO_FORM = [
+    {"key": "seconds", "label": "时长(≤300s)", "type": "number", "max": 300, "placeholder": "默认 10"},
+    {"key": "bpm", "label": "BPM (40-240)", "type": "number", "min": 40, "max": 240, "placeholder": "可选"},
+    {"key": "time_signature", "label": "拍号", "type": "select", "options": _AUDIO_SIGS},
+    {"key": "key_scale", "label": "调式", "type": "select", "options": [{"value": "", "label": "默认"}] + _AUDIO_KEYS},
+    {"key": "steps", "label": "步数 (1-200)", "type": "number", "min": 1, "max": 200, "placeholder": "可选"},
+    {"key": "cfg", "label": "CFG (0-30)", "type": "number", "min": 0, "max": 30, "placeholder": "可选"},
+    {"key": "language", "label": "语言", "type": "text", "placeholder": "默认 en"},
+    {"key": "lyrics", "label": "歌词", "type": "text", "wide": True, "placeholder": "可选"},
+    {"key": "negative_prompt", "label": "负面描述", "type": "text", "wide": True, "placeholder": "可选"},
+    {"key": "model_id", "label": "模型", "type": "text", "placeholder": "留空用默认"},
+    {"key": "seed", "label": "随机种子", "type": "number", "placeholder": "可选"},
+]
+
+# payload 白名单：只下发 NVAI schema 真实存在的字段，避免 422
+_SPEECH_FIELDS = ("voice", "voice_text", "language", "model_id", "seed")
+_AUDIO_FIELDS = ("negative_prompt", "lyrics", "model_id", "seconds", "steps",
+                 "cfg", "seed", "bpm", "time_signature", "key_scale", "language")
 
 
 def _nvai_error(d) -> str:
@@ -65,8 +101,10 @@ CAPABILITIES = [
     {"id": "img2video", "name": "图生视频", "kind": "video", "endpoint": "/api/generate/video", "timeout": 1200, "needs_input": True, "end_image": True, "form": _VIDEO_FORM},
     {"id": "upscale_video", "name": "视频放大", "kind": "video", "endpoint": "/api/video/upscale", "timeout": 1200, "needs_input": True, "accept": "video",
      "form": [{"key": "detail", "label": "放大倍率", "type": "number", "placeholder": "默认 1.0"}]},
-    {"id": "speech", "name": "语音合成", "kind": "audio", "endpoint": "/api/generate/speech", "timeout": 600, "shared": True},
-    {"id": "audio", "name": "文生音乐/音效", "kind": "audio", "endpoint": "/api/generate/audio", "timeout": 600, "shared": True},
+    {"id": "speech", "name": "语音合成", "kind": "audio", "endpoint": "/api/generate/speech", "timeout": 600,
+     "shared": True, "accept": "audio", "form": _SPEECH_FORM},
+    {"id": "audio", "name": "文生音乐/音效", "kind": "audio", "endpoint": "/api/generate/audio", "timeout": 600,
+     "shared": True, "form": _AUDIO_FORM},
     {"id": "mesh", "name": "图生 3D", "kind": "mesh", "endpoint": "/api/generate/3d", "timeout": 1200, "needs_input": True},
 ]
 _CAP = {c["id"]: c for c in CAPABILITIES}
@@ -222,6 +260,11 @@ def _run_job(server, jid: str, cap: dict, payload: dict) -> None:
         j["stage"] = "generate"
         deadline = time.time() + float(cap.get("timeout", 900))
         while time.time() < deadline:
+            if lifecycle.requested():
+                j["status"] = "cancelled"
+                j["error"] = "服务关闭，任务已中止"
+                j["stage"] = "cancelled"
+                return
             st = _http_json(base + "/api/jobs/" + str(rid), timeout=20)
             status = str(st.get("status", "")).lower()
             if st.get("progress") is not None:
@@ -233,7 +276,11 @@ def _run_job(server, jid: str, cap: dict, payload: dict) -> None:
                 return
             if status in ("failed", "error", "cancelled", "canceled", "cancel"):
                 raise RuntimeError(st.get("error") or ("任务" + status))
-            time.sleep(2)
+            if lifecycle.wait(2):
+                j["status"] = "cancelled"
+                j["error"] = "服务关闭，任务已中止"
+                j["stage"] = "cancelled"
+                return
         raise RuntimeError("任务超时")
     except Exception as e:
         j["status"] = "error"
@@ -416,13 +463,23 @@ def _build_payload(cap_id: str, params: dict, asset_ids: list) -> dict:
         text = p.get("text") or prompt
         if not text:
             raise ValueError("语音合成需要文本")
-        return {"text": text, "voice": p.get("voice", ""),
-                "language": p.get("language", "auto")}
+        body = {"text": text}
+        # 上传的音频文件作为声音克隆参考（voice_asset_id）
+        if first:
+            body["voice_asset_id"] = first
+        for k in _SPEECH_FIELDS:
+            if k in p and p[k] not in (None, ""):
+                body[k] = p[k]
+        return body
 
     if cap_id == "audio":
-        return {"prompt": prompt, "lyrics": p.get("lyrics", ""),
-                "seconds": p.get("seconds", 10.0),
-                "language": p.get("language", "en")}
+        if not prompt:
+            raise ValueError("音乐/音效需要描述")
+        body = {"prompt": prompt}
+        for k in _AUDIO_FIELDS:
+            if k in p and p[k] not in (None, ""):
+                body[k] = p[k]
+        return body
 
     if cap_id == "mesh":
         if not first:

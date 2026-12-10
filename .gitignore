@@ -10,6 +10,7 @@ config.json
 history.json
 canvas.json
 media-canvas.json
+setup-state.json
 request-log.jsonl
 _smoke_*.js
 node_modules/

@@ -180,7 +180,8 @@ ok(b.get("asset_id") == "A1", "④ upscale_video → asset_id")
 ok(_raises(lambda: bp("speech", {}, [])), "④ speech 缺文本报错")
 ok(bp("speech", {"text": "你好"}, []).get("text") == "你好", "④ speech → text")
 b = bp("audio", {"prompt": "雨声"}, [])
-ok(b.get("prompt") == "雨声" and b.get("seconds") == 10.0, "④ audio → prompt+seconds")
+ok(b.get("prompt") == "雨声" and "seconds" not in b, "④ audio → prompt（其余走 NVAI 默认值，不硬塞）")
+ok(_raises(lambda: bp("audio", {"prompt": ""}, [])), "④ audio 缺描述报错")
 b = bp("mesh", {}, ["A1"])
 ok(b.get("image_asset_id") == "A1", "④ mesh → image_asset_id")
 
@@ -320,9 +321,31 @@ if ffmpeg:
 else:
     ok(False, "⑧ 系统 ffmpeg 可用（抽帧前置条件）")
 
-# 前端接线：动态表单 + 抽帧按钮
-for token in ("compParams", "dataset.key", "frame-btn", "/api/media/frame", "currentTime"):
+# ---------------------------------------------------------------- 9. P3 语音/音频
+sf = {f["key"]: f for f in media_api._CAP["speech"]["form"]}
+af = {f["key"]: f for f in media_api._CAP["audio"]["form"]}
+ok({"voice", "voice_text", "language", "model_id", "seed"} <= set(sf), "⑨ 语音表单含 5 项(对齐 GenerateSpeechRequest)")
+ok(sf["language"]["type"] == "select" and
+   {o["value"] for o in sf["language"]["options"]} == {"auto", "de", "en", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko"},
+   "⑨ 语音语言枚举与 NVAI 一致")
+ok(media_api._CAP["speech"].get("accept") == "audio", "⑨ 语音支持上传声音参考")
+ok({"seconds", "bpm", "time_signature", "key_scale", "lyrics", "negative_prompt", "steps", "cfg"} <= set(af),
+   "⑨ 音频表单含核心字段(对齐 GenerateAudioRequest)")
+ok(af["seconds"]["max"] == 300 and af["bpm"]["min"] == 40 and af["bpm"]["max"] == 240, "⑨ 音频参数范围与 NVAI 一致")
+# payload 白名单：合法字段透传；非法字段不下发；声音克隆 asset 落 voice_asset_id
+b = bp("speech", {"text": "你好", "language": "zh", "voice": "alloy", "seed": 7, "bogus": "x"}, ["V1"])
+ok(b.get("text") == "你好" and b.get("voice_asset_id") == "V1" and b.get("language") == "zh"
+   and b.get("seed") == 7 and "bogus" not in b, "⑨ 语音 payload 白名单+声音克隆")
+b = bp("audio", {"prompt": "雨声", "seconds": 30, "bpm": 120, "time_signature": "4", "key_scale": "C major", "junk": 1}, [])
+ok(b.get("seconds") == 30 and b.get("bpm") == 120 and b.get("key_scale") == "C major"
+   and "junk" not in b, "⑨ 音频 payload 白名单")
+ok(all(bp("audio", {"prompt": "x", "seconds": s}, [])["seconds"] == s for s in (1, 300)), "⑨ 音频时长上下限可用")
+
+# 前端接线：动态表单 + 抽帧按钮 + 音频波形
+for token in ("compParams", "dataset.key", "frame-btn", "/api/media/frame", "currentTime",
+              "drawWave", "decodeAudioData", "canvas.wave" if False else "className = 'wave'", "accept"):
     ok(token in appjs, "⑧ app.js 含 %s" % token)
+ok("f.wide" in appjs and "c.accept === 'audio'" in appjs, "⑨ 前端支持 wide 字段与音频上传")
 html = (ROOT / "static_media" / "index.html").read_text(encoding="utf-8")
 ok('id="compParams"' in html and 'id="compFileLabel"' in html, "⑧ index.html 含动态表单容器")
 

@@ -7,10 +7,10 @@ echo      画图无限画布 - 打包单文件 exe
 echo   ============================================
 echo.
 
-python -m pip install pyinstaller
+py -m pip install pyinstaller
 if errorlevel 1 goto :fail
 
-python -m PyInstaller --onefile --clean --noconfirm --console --name 画图无限画布 --collect-all PIL --add-data "static;static" --add-data "data;data" --add-data "static_media;static_media" --hidden-import media_api server.py
+py -m PyInstaller --onefile --clean --noconfirm --console --name 画图无限画布 --collect-all PIL --add-data "static;static" --add-data "data;data" --add-data "static_media;static_media" --add-data "static_setup;static_setup" --hidden-import media_api --hidden-import lifecycle --hidden-import env_probe --hidden-import setup_wizard --hidden-import downloader --hidden-import acceptance server.py
 if errorlevel 1 goto :fail
 
 echo.

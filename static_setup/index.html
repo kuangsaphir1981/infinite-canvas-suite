@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>环境与依赖向导 · 画图无限画布</title>
+<link rel="stylesheet" href="/setup/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1>环境与依赖向导</h1>
+    <p>只读探测本机配置，按缺口引导补齐。本页不会下载、安装或修改任何文件。</p>
+  </div>
+  <a class="back" href="/">返回画布</a>
+</header>
+
+<main>
+  <section class="step">
+    <h2><span class="num">1</span> 环境探测</h2>
+    <div class="toolbar">
+      <button id="btnProbe" class="primary" type="button">重新探测</button>
+      <label class="check"><input id="deepProbe" type="checkbox"> 深度检测（额外读取 ComfyUI  checkpoint 列表）</label>
+      <span id="probeMeta" class="muted"></span>
+    </div>
+    <div id="summary" class="summary"></div>
+    <div id="issues" class="issues"></div>
+  </section>
+
+  <section class="step">
+    <h2><span class="num">2</span> 能力缺口</h2>
+    <p class="muted">状态按「是否安装且可运行、是否设为当前使用、worker 是否就绪」判定。Strata 缺失只降级 prompt，不阻塞出图。</p>
+    <div id="matrix" class="matrix"></div>
+  </section>
+
+  <section class="step">
+    <h2><span class="num">3</span> 引导补齐</h2>
+    <p class="muted">运行时安装提供两种方式，由你逐项决定：方式一给官方链接/命令；方式二自动把安装包下载到暂存目录，下载后需你亲自双击安装。本程序绝不擅自下载或运行安装包。</p>
+    <div id="downloadDir" class="muted dlpath"></div>
+    <div id="runtimeOptions" class="runtime"></div>
+    <div id="modelPolicy" class="policy"></div>
+  </section>
+
+  <section class="step">
+    <h2><span class="num">4</span> 验收放行</h2>
+    <p class="muted">前 3 项由探测自动核对；第 4 项点下方按钮生成一张 512×512 小图，成功后写入本机就绪标记。生成只验证链路，不改变任何画布能力开关。</p>
+    <div id="acceptBadge" class="acceptbadge"></div>
+    <ol class="accept">
+      <li>NVAI-open 已启动，健康检查通过。</li>
+      <li>所需能力的模型已安装并设置为当前使用。</li>
+      <li>3D 能力的 worker 已就绪（仅图生 3D 需要）。</li>
+      <li>生成小图并确认结果正常落盘（点下方按钮自动执行）。</li>
+    </ol>
+    <div class="toolbar">
+      <button id="btnAccept" class="primary" type="button">生成小图验收</button>
+      <button id="btnAcceptReset" class="ghost" type="button">清除就绪标记</button>
+      <span id="acceptMeta" class="muted"></span>
+    </div>
+    <div id="acceptResult" class="acceptresult"></div>
+  </section>
+</main>
+
+<script src="/setup/app.js"></script>
+</body>
+</html>
